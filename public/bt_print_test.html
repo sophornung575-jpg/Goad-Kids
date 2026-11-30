@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goat Kids – Bluetooth Label Test</title>
+<style>
+  body{font-family:system-ui,Arial,sans-serif;margin:0;padding:16px;background:#f6f6f6;color:#222}
+  h1{font-size:20px;margin:0 0 4px}
+  p.sub{margin:0 0 16px;color:#666;font-size:14px}
+  .card{background:#fff;border-radius:12px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  button{font-size:17px;padding:14px 18px;border:0;border-radius:10px;background:#1f6feb;color:#fff;width:100%;margin:6px 0}
+  button.sec{background:#444}
+  button:disabled{background:#bbb}
+  label{font-size:14px;display:block;margin:8px 0 4px}
+  input,select{font-size:16px;padding:8px;width:100%;box-sizing:border-box}
+  .row{display:flex;gap:10px}.row>div{flex:1}
+  #status{font-weight:600;margin-bottom:6px}
+  #log{font-family:monospace;font-size:12px;background:#111;color:#9f9;padding:10px;border-radius:8px;height:220px;overflow:auto;white-space:pre-wrap}
+  canvas{border:1px dashed #999;image-rendering:pixelated;width:240px;height:160px}
+</style>
+</head>
+<body>
+<h1>Bluetooth Label Test</h1>
+<p class="sub">Xprinter XP-320B · 30 × 20 mm · prints directly from Chrome (no printer app)</p>
+
+<div class="card">
+  <div id="status">Not connected</div>
+  <button id="btnConnect">1. Connect printer</button>
+  <button id="btnText" disabled>2. Print TEXT test</button>
+  <button id="btnImage" disabled>3. Print IMAGE test</button>
+  <button id="btnDisconnect" class="sec" disabled>Disconnect</button>
+</div>
+
+<div class="card">
+  <label>Image test preview</label>
+  <canvas id="cv" width="240" height="160"></canvas>
+  <div class="row">
+    <div><label>Chunk size (bytes)</label><input id="chunk" type="number" value="100"></div>
+    <div><label>Delay between chunks (ms)</label><input id="delay" type="number" value="20"></div>
+  </div>
+  <label>Image colours</label>
+  <select id="invert">
+    <option value="0">Normal</option>
+    <option value="1">Inverted (use if label comes out black)</option>
+  </select>
+</div>
+
+<div class="card">
+  <label>Log (screenshot this and send to Claude if something fails)</label>
+  <div id="log"></div>
+</div>
+
+<script>
+// Label: 30 x 20 mm at 203 dpi = 240 x 160 dots
+const W = 240, H = 160;
+
+// Known BLE "serial" services used by Xprinter and similar printers
+const SERVICES = [
+  0x18f0, 0xff00, 0xffe0, 0xfee7, 0xae30,
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '0000ff00-0000-1000-8000-00805f9b34fb'
+];
+
+let device = null, writeChar = null;
+const $ = id => document.getElementById(id);
+const log = m => { const l = $('log'); l.textContent += m + '\n'; l.scrollTop = l.scrollHeight; };
+const setStatus = m => $('status').textContent = m;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function enable(on){
+  $('btnText').disabled = !on; $('btnImage').disabled = !on; $('btnDisconnect').disabled = !on;
+}
+
+if (!navigator.bluetooth) {
+  setStatus('This browser cannot use Bluetooth. Open this page in Google Chrome.');
+  $('btnConnect').disabled = true;
+  log('navigator.bluetooth not available. Browser: ' + navigator.userAgent);
+}
+
+$('btnConnect').onclick = async () => {
+  try {
+    setStatus('Choose the printer in the list…');
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
+    log('Selected: ' + (device.name || '(no name)') + '  id=' + device.id);
+    device.addEventListener('gattserverdisconnected', () => {
+      log('!! Printer disconnected'); setStatus('Disconnected'); enable(false); writeChar = null;
+    });
+    setStatus('Connecting…');
+    const server = await device.gatt.connect();
+    const services = await server.getPrimaryServices();
+    log('Services found: ' + services.length);
+    for (const s of services) {
+      log(' service ' + s.uuid);
+      const chars = await s.getCharacteristics();
+      for (const c of chars) {
+        const p = c.properties;
+        log('   char ' + c.uuid + '  write=' + p.write + ' noResp=' + p.writeWithoutResponse);
+        if (!writeChar && (p.write || p.writeWithoutResponse)) writeChar = c;
+      }
+    }
+    if (!writeChar) { setStatus('Connected, but no writable channel found. Send the log to Claude.'); return; }
+    log('Using: ' + writeChar.uuid);
+    setStatus('Connected to ' + (device.name || 'printer') + ' ✓');
+    enable(true);
+  } catch (e) {
+    log('ERROR connect: ' + e.name + ': ' + e.message);
+    setStatus('Could not connect: ' + e.message);
+  }
+};
+
+$('btnDisconnect').onclick = () => { if (device && device.gatt.connected) device.gatt.disconnect(); };
+
+async function send(bytes){
+  const size = Math.max(20, parseInt($('chunk').value) || 100);
+  const delay = Math.max(0, parseInt($('delay').value) || 0);
+  const noResp = writeChar.properties.writeWithoutResponse;
+  log('Sending ' + bytes.length + ' bytes in chunks of ' + size + (noResp ? ' (no-response)' : ' (with response)'));
+  const t0 = Date.now();
+  for (let i = 0; i < bytes.length; i += size) {
+    const part = bytes.slice(i, i + size);
+    if (noResp && writeChar.writeValueWithoutResponse) await writeChar.writeValueWithoutResponse(part);
+    else if (writeChar.writeValueWithResponse) await writeChar.writeValueWithResponse(part);
+    else await writeChar.writeValue(part);
+    if (delay) await sleep(delay);
+  }
+  log('Done in ' + (Date.now() - t0) + ' ms');
+}
+
+const enc = s => new TextEncoder().encode(s);
+const header = () =>
+  'SIZE 30 mm,20 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nDENSITY 8\r\nCLS\r\n';
+
+$('btnText').onclick = async () => {
+  try {
+    setStatus('Printing text test…');
+    const tspl = header() +
+      'TEXT 12,10,"2",0,1,1,"GOAT KIDS"\r\n' +
+      'TEXT 12,38,"1",0,1,1,"Bluetooth OK"\r\n' +
+      'BARCODE 12,62,"128",50,1,0,2,2,"1234"\r\n' +
+      'PRINT 1,1\r\n';
+    await send(enc(tspl));
+    setStatus('Text test sent ✓ — did a label come out?');
+  } catch (e) { log('ERROR text: ' + e.name + ': ' + e.message); setStatus('Failed: ' + e.message); }
+};
+
+function drawPreview(){
+  const c = $('cv').getContext('2d');
+  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
+  c.strokeStyle = '#000'; c.lineWidth = 3; c.strokeRect(4, 4, W - 8, H - 8);
+  c.fillStyle = '#000';
+  c.font = 'bold 30px Arial'; c.fillText('GOAT KIDS', 18, 48);
+  c.font = '20px Arial'; c.fillText('Image test', 18, 82);
+  c.font = '16px Arial'; c.fillText(new Date().toLocaleString(), 18, 112);
+  c.fillRect(18, 128, 204, 14);
+}
+drawPreview();
+
+// Convert canvas to TSPL BITMAP (1 bit per dot; in TSPL 0 = black dot)
+function canvasToBitmap(){
+  drawPreview();
+  const img = $('cv').getContext('2d').getImageData(0, 0, W, H).data;
+  const wb = W / 8, out = new Uint8Array(wb * H);
+  const inv = $('invert').value === '1';
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    let black = (img[i] + img[i + 1] + img[i + 2]) / 3 < 128;
+    if (inv) black = !black;
+    if (!black) out[y * wb + (x >> 3)] |= (0x80 >> (x & 7)); // 1 = white
+  }
+  return { wb, data: out };
+}
+
+$('btnImage').onclick = async () => {
+  try {
+    setStatus('Printing image test…');
+    const { wb, data } = canvasToBitmap();
+    const a = enc(header() + `BITMAP 0,0,${wb},${H},0,`);
+    const b = enc('\r\nPRINT 1,1\r\n');
+    const all = new Uint8Array(a.length + data.length + b.length);
+    all.set(a, 0); all.set(data, a.length); all.set(b, a.length + data.length);
+    await send(all);
+    setStatus('Image test sent ✓ — did a label come out?');
+  } catch (e) { log('ERROR image: ' + e.name + ': ' + e.message); setStatus('Failed: ' + e.message); }
+};
+</script>
+</body>
+</html>
