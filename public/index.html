@@ -15223,6 +15223,162 @@ function sendToTelegram(order, callback) {
         renderLabelPreview();
     }
 
+    // ===== Bluetooth label printing (Chrome / Android, XP-320B TSPL) =====
+    // This function is NOT run in the main app. Its source is injected into the
+    // label print page (see printLabels) as a separate script, so a problem here
+    // can never affect the existing Print / PDF / Images buttons.
+    function _gkBtLabelPage(DIMS) {
+        var BT_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfee7, 0xae30,
+            '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+            'e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+        var DPI = 203, CHUNK = 100, DELAY = 20;
+        var bt = { dev: null, ch: null };
+        var btn = document.getElementById('btBtn');
+        if (navigator.bluetooth && btn) btn.style.display = '';
+        function sleep(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
+
+        async function connect() {
+            if (bt.ch && bt.dev && bt.dev.gatt.connected) return bt.ch;
+            if (!bt.dev) {
+                bt.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BT_SERVICES });
+                bt.dev.addEventListener('gattserverdisconnected', function() { bt.ch = null; });
+            }
+            var server = await bt.dev.gatt.connect();
+            var services = await server.getPrimaryServices();
+            var ch = null;
+            for (var i = 0; i < services.length && !ch; i++) {
+                var chars = await services[i].getCharacteristics();
+                for (var j = 0; j < chars.length; j++) {
+                    if (chars[j].properties.write || chars[j].properties.writeWithoutResponse) { ch = chars[j]; break; }
+                }
+            }
+            if (!ch) throw new Error('No print channel found on this device. Choose the XP-320B.');
+            bt.ch = ch;
+            return ch;
+        }
+
+        async function send(bytes) {
+            var ch = bt.ch, noResp = ch.properties.writeWithoutResponse;
+            for (var i = 0; i < bytes.length; i += CHUNK) {
+                var part = bytes.slice(i, i + CHUNK);
+                if (noResp && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(part);
+                else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(part);
+                else await ch.writeValue(part);
+                if (DELAY) await sleep(DELAY);
+            }
+        }
+
+        function fit(ctx, text, maxW) {
+            if (ctx.measureText(text).width <= maxW) return text;
+            while (text.length > 1 && ctx.measureText(text + '…').width > maxW) text = text.slice(0, -1);
+            return text + '…';
+        }
+        function wrap2(ctx, text, maxW) {
+            var words = String(text || '').trim().split(/\s+/), l1 = '', k = 0;
+            for (; k < words.length; k++) {
+                var t = l1 ? l1 + ' ' + words[k] : words[k];
+                if (ctx.measureText(t).width <= maxW) l1 = t; else break;
+            }
+            if (!l1) return [fit(ctx, words.join(' '), maxW)];
+            var rest = words.slice(k).join(' ');
+            return rest ? [l1, fit(ctx, rest, maxW)] : [l1];
+        }
+
+        // Draw one label at the printer's real resolution (203 dpi)
+        function drawLabel(lbl) {
+            var pxW = Math.round(DIMS.w / 25.4 * DPI), pxH = Math.round(DIMS.h / 25.4 * DPI);
+            var W8 = Math.ceil(pxW / 8) * 8;
+            var c = document.createElement('canvas'); c.width = W8; c.height = pxH;
+            var ctx = c.getContext('2d');
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W8, pxH); ctx.fillStyle = '#000';
+            var pad = Math.max(4, Math.round(pxH * 0.05));
+            // QR code, drawn with whole-pixel modules so it scans cleanly
+            var bcEl = lbl.querySelector('.bc'), v = bcEl ? (bcEl.getAttribute('data-v') || '') : '';
+            var qX = pxW - pad;
+            if (v) {
+                var qr = new QRCode(-1, 1); qr.addData(v); qr.make();
+                var n = qr.modules.length, mod = Math.max(1, Math.floor(Math.round(pxH * 0.68) / (n + 2)));
+                var qs = (n + 2) * mod; qX = pxW - pad - qs;
+                var qY = Math.round((pxH - qs) / 2);
+                for (var r = 0; r < n; r++) for (var cc = 0; cc < n; cc++)
+                    if (qr.modules[r][cc]) ctx.fillRect(qX + (cc + 1) * mod, qY + (r + 1) * mod, mod, mod);
+            }
+            var textW = qX - pad * 2;
+            var fN = Math.round(pxH * 0.13), fS = Math.round(pxH * 0.115), fP = Math.round(pxH * 0.17);
+            var nEl = lbl.querySelector('.n'), sEl = lbl.querySelector('.s'), pEl = lbl.querySelector('.pr');
+            ctx.font = 'bold ' + fN + 'px Arial';
+            var lines = wrap2(ctx, nEl ? nEl.textContent : '', textW);
+            var gap = Math.round(pxH * 0.03);
+            var total = lines.length * fN + gap + fS + gap + fP + gap * (lines.length - 1);
+            var y = Math.max(pad, Math.round((pxH - total) / 2));
+            ctx.textBaseline = 'top';
+            lines.forEach(function(l) { ctx.fillText(l, pad, y); y += fN + gap; });
+            ctx.font = fS + 'px Arial';
+            ctx.fillText(fit(ctx, sEl ? sEl.textContent : '', textW), pad, y); y += fS + gap;
+            var oldEl = pEl ? pEl.querySelector('s') : null;
+            var oldTxt = oldEl ? oldEl.textContent.trim() : '';
+            var newTxt = pEl ? pEl.textContent.replace(oldTxt, '').trim() : '';
+            var x = pad;
+            if (oldTxt) {
+                ctx.font = fS + 'px Arial';
+                var ow = ctx.measureText(oldTxt).width;
+                ctx.font = 'bold ' + fP + 'px Arial';
+                if (ow + 6 + ctx.measureText(newTxt).width <= textW) {
+                    ctx.font = fS + 'px Arial';
+                    var oy = y + (fP - fS);
+                    ctx.fillText(oldTxt, x, oy);
+                    ctx.fillRect(x, oy + Math.round(fS * 0.5), ow, Math.max(1, Math.round(fS / 10)));
+                    x += ow + 6;
+                }
+            }
+            ctx.font = 'bold ' + fP + 'px Arial';
+            ctx.fillText(fit(ctx, newTxt, textW - (x - pad)), x, y);
+            return c;
+        }
+
+        // Canvas -> TSPL label (BITMAP: bit 0 = black dot)
+        function labelBytes(canvas) {
+            var W = canvas.width, H = canvas.height, wb = W / 8;
+            var px = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+            var bits = new Uint8Array(wb * H);
+            for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+                var i = (y * W + x) * 4;
+                if ((px[i] + px[i + 1] + px[i + 2]) / 3 >= 160) bits[y * wb + (x >> 3)] |= (0x80 >> (x & 7));
+            }
+            var enc = new TextEncoder();
+            var a = enc.encode('SIZE ' + DIMS.w + ' mm,' + DIMS.h + ' mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nDENSITY 8\r\nCLS\r\nBITMAP 0,0,' + wb + ',' + H + ',0,');
+            var b = enc.encode('\r\nPRINT 1,1\r\n');
+            var all = new Uint8Array(a.length + bits.length + b.length);
+            all.set(a, 0); all.set(bits, a.length); all.set(b, a.length + bits.length);
+            return all;
+        }
+
+        window.btPrint = async function() {
+            if (!navigator.bluetooth) { alert('Bluetooth printing needs Google Chrome on Android.'); return; }
+            var lbls = document.querySelectorAll('.lbl-wrap .lbl');
+            if (!lbls.length) { alert('No labels'); return; }
+            var label = btn.innerHTML;
+            btn.disabled = true;
+            try {
+                btn.innerHTML = 'Connecting…';
+                await connect();
+                for (var i = 0; i < lbls.length; i++) {
+                    btn.innerHTML = 'Printing ' + (i + 1) + '/' + lbls.length;
+                    if (!bt.ch) await connect(); // reconnect if the link dropped
+                    await send(labelBytes(drawLabel(lbls[i])));
+                }
+                btn.innerHTML = 'Done ✓';
+                setTimeout(function() { btn.innerHTML = label; }, 2000);
+            } catch (e) {
+                btn.innerHTML = label;
+                if (e && e.name === 'NotFoundError') return; // user closed the printer list
+                alert('Bluetooth print failed: ' + (e && e.message ? e.message : e));
+            } finally {
+                btn.disabled = false;
+            }
+        };
+    }
+
     function printLabels() {
         var labelsData = []; // [{product, sizeName, qty}]
         var sizeVal, dims;
@@ -15336,6 +15492,7 @@ function sendToTelegram(order, callback) {
             '<button class="bp" onclick="window.print()">&#128424; Print</button>' +
             '<button class="bpdf" onclick="downloadPDF()">&#11015; Download PDF</button>' +
             '<button class="bsh" onclick="makeImgs()">&#128247; Images</button>' +
+            '<button id="btBtn" style="display:none;background:#1f6feb;color:#fff" onclick="btPrint()">&#128246; Bluetooth</button>' +
             '</div></div>' +
             '<scr'+'ipt>' +
             'var QRMath = {\n' +
@@ -16651,6 +16808,8 @@ function sendToTelegram(order, callback) {
             'document.head.appendChild(s1);}else{runPDF();}' +
             '}' +
             '<'+'/scr'+'ipt>' +
+            // Bluetooth printing: separate script block so it can't break the existing buttons
+            '<scr'+'ipt>try{(' + _gkBtLabelPage.toString() + ')({w:' + dims.w + ',h:' + dims.h + '});}catch(e){console.error("BT print init",e);}<'+'/scr'+'ipt>' +
             '</body></html>';
         // Always use blob URL - document.write() breaks script timing for QR/barcodes
         var blob = new Blob([printHtml], { type: 'text/html;charset=utf-8' });
