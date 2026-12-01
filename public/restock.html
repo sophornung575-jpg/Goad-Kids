@@ -3599,8 +3599,44 @@ async function rcvReopen(bid, pairs){
 // received again correctly. Needs the Restock Settings password.
 // kind 'waiting'  = item still on the Waiting list with some pieces done
 // kind 'received' = item in Received orders (closedAt identifies the entry)
+// In-page box for Undo receive. The browser's own prompt()/confirm() boxes can be
+// silently blocked (e.g. after "Prevent this page from creating additional dialogs"),
+// which made Undo receive do nothing at all. This box always shows.
+function rcvUndoBox(message, withPassword){
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:#fff;color:#222;border-radius:10px;max-width:420px;width:100%;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.3);font-family:inherit';
+    const msg = document.createElement('div');
+    msg.style.cssText = 'white-space:pre-wrap;font-size:0.92rem;line-height:1.45;margin-bottom:12px;max-height:55vh;overflow:auto';
+    msg.textContent = message;
+    box.appendChild(msg);
+    let inp = null;
+    if(withPassword){
+      inp = document.createElement('input');
+      inp.type = 'password'; inp.autocomplete = 'off';
+      inp.style.cssText = 'width:100%;box-sizing:border-box;padding:9px;border:1px solid #bbb;border-radius:6px;font-size:1rem;margin-bottom:12px';
+      box.appendChild(inp);
+    }
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'btn btn-outline btn-small'; cancel.textContent = 'Cancel';
+    const ok = document.createElement('button');
+    ok.type = 'button'; ok.className = 'btn btn-small'; ok.textContent = 'OK';
+    ok.style.cssText = 'background:#e53e3e;color:#fff;border-color:#e53e3e';
+    row.appendChild(cancel); row.appendChild(ok); box.appendChild(row);
+    ov.appendChild(box); document.body.appendChild(ov);
+    const done = v => { ov.remove(); resolve(v); };
+    cancel.onclick = () => done(withPassword ? null : false);
+    ok.onclick = () => done(withPassword ? inp.value : true);
+    if(inp){ inp.addEventListener('keydown', e => { if(e.key === 'Enter') ok.click(); if(e.key === 'Escape') cancel.click(); }); setTimeout(() => inp.focus(), 30); }
+    else setTimeout(() => ok.focus(), 30);
+  });
+}
 async function rcvUndoPassword(){
-  const entered = prompt('Undo receive — enter the Restock Settings password:');
+  const entered = await rcvUndoBox('Undo receive — enter the Restock Settings password:', true);
   if(entered === null) return false;
   let correct = sharedSettingsPassword || DEFAULT_SETTINGS_PASSWORD;
   try{
@@ -3677,6 +3713,7 @@ async function rcvCheck(bid, hid, closedAt){
 }
 
 async function rcvUndo(kind, bid, hid, closedAt){
+  console.log('Undo receive clicked:', kind, bid, hid, closedAt, rcvBusy ? '(busy — another receive is still running)' : '');
   if(!db){ alert('Not connected to the database.'); return; }
   if(rcvBusy) return;
   const h = historyCache.find(o => o.id === hid);
@@ -3781,11 +3818,11 @@ async function rcvUndo(kind, bid, hid, closedAt){
 
     const name = src.productName || (prod && prod.name) || '';
     const tookTxt = lines.map((l, i) => took[i] ? `${l.name || '(no size)'}×${took[i]}` : '').filter(Boolean).join(', ');
-    if(!confirm(`Undo receive of ${name}?\n\n` +
+    if(!(await rcvUndoBox(`Undo receive of ${name}?\n\n` +
       (T ? `− ${T} piece${T === 1 ? '' : 's'} taken back out of Main Store: ${tookTxt}\n` : '') +
       (K ? `✔ ${K} piece${K === 1 ? '' : 's'} already left Main Store${whereMsg} — they stay counted as received\n` : '') +
       (R ? `${R} rejected and ` : '') + (M ? `${M} not-received ` : '') + (R || M ? 'pieces go back to waiting\n' : '') +
-      costMsg + `\n\n${waitingAgain} piece${waitingAgain === 1 ? '' : 's'} go back to Waiting, so you can receive them again.`)) return;
+      costMsg + `\n\n${waitingAgain} piece${waitingAgain === 1 ? '' : 's'} go back to Waiting, so you can receive them again.`, false))) return;
     const note = 'Receive undone ' + new Date().toLocaleString() + (T ? ` (${T} pcs taken back out of stock)` : '') + (K ? `, ${K} pcs had already left Main Store` : '');
     const FV = firebase.firestore.FieldValue, b = db.batch(), now = Date.now();
     const hRef = db.collection('restockTool_history').doc(hid);
