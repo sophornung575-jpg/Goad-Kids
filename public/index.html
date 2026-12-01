@@ -15231,19 +15231,53 @@ function sendToTelegram(order, callback) {
         var BT_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfee7, 0xae30,
             '49535343-fe7d-4ae5-8fa9-9fafd205e455',
             'e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
-        var DPI = 203, CHUNK = 100, DELAY = 6;
+        var BT_DPI = 203, PRINT_DPI = 120, CHUNK = 100, DELAY = 6;
         var bt = { dev: null, ch: null };
         var btn = document.getElementById('btBtn');
         if (navigator.bluetooth && btn) btn.style.display = '';
         function sleep(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
 
+        var SAVED_KEY = 'gkBtPrinterId';
+        function useDevice(d) {
+            bt.dev = d;
+            d.addEventListener('gattserverdisconnected', function() { bt.ch = null; });
+            try { localStorage.setItem(SAVED_KEY, d.id); } catch (e) {}
+        }
+        function withTimeout(pr, ms) {
+            return Promise.race([pr, new Promise(function(_, rej) { setTimeout(function() { rej(new Error('timeout')); }, ms); })]);
+        }
+        // Reconnect to the printer chosen before, without showing the scan list
+        async function autoDevice() {
+            if (!navigator.bluetooth.getDevices) return null;
+            var saved = null; try { saved = localStorage.getItem(SAVED_KEY); } catch (e) {}
+            var devs = await navigator.bluetooth.getDevices();
+            var d = devs.filter(function(x) { return x.id === saved; })[0] || (devs.length === 1 ? devs[0] : null);
+            if (!d) return null;
+            try { await withTimeout(d.gatt.connect(), 6000); return d; } catch (e) {}
+            // Some phones need to "hear" the printer first before connecting
+            if (d.watchAdvertisements) {
+                try {
+                    var ac = window.AbortController ? new AbortController() : null;
+                    await withTimeout(new Promise(function(res) {
+                        d.addEventListener('advertisementreceived', function() { res(); }, { once: true });
+                        d.watchAdvertisements(ac ? { signal: ac.signal } : undefined).catch(function() {});
+                    }), 6000).finally(function() { if (ac) ac.abort(); });
+                    await withTimeout(d.gatt.connect(), 6000);
+                    return d;
+                } catch (e) {}
+            }
+            return null;
+        }
+
         async function connect() {
             if (bt.ch && bt.dev && bt.dev.gatt.connected) return bt.ch;
             if (!bt.dev) {
-                bt.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BT_SERVICES });
-                bt.dev.addEventListener('gattserverdisconnected', function() { bt.ch = null; });
+                var d = null;
+                try { d = await autoDevice(); } catch (e) { d = null; }
+                if (!d) d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BT_SERVICES });
+                useDevice(d);
             }
-            var server = await bt.dev.gatt.connect();
+            var server = bt.dev.gatt.connected ? bt.dev.gatt : await bt.dev.gatt.connect();
             var services = await server.getPrimaryServices();
             var ch = null;
             for (var i = 0; i < services.length && !ch; i++) {
@@ -15302,7 +15336,8 @@ function sendToTelegram(order, callback) {
         }
 
         // Draw one label at the printer's real resolution (203 dpi)
-        function drawLabel(lbl) {
+        function drawLabel(lbl, dpiOverride) {
+            var DPI = dpiOverride || BT_DPI;
             var pxW = Math.round(DIMS.w / 25.4 * DPI), pxH = Math.round(DIMS.h / 25.4 * DPI);
             var W8 = Math.ceil(pxW / 8) * 8;
             var c = document.createElement('canvas'); c.width = W8; c.height = pxH;
@@ -15326,7 +15361,7 @@ function sendToTelegram(order, callback) {
             var gap = Math.round(pxH * 0.03);
             var nameTxt = nEl ? nEl.textContent : '';
             var nameRoom = pxH - pad * 2 - (fS + gap + fP + gap);
-            var minN = Math.max(12, Math.round(pxH * 0.085)), lines;
+            var minN = Math.max(Math.round(12 * DPI / 203), Math.round(pxH * 0.085)), lines;
             // Shrink the name font step by step until the full name fits
             for (; ; fN--) {
                 ctx.font = 'bold ' + fN + 'px Arial';
@@ -15374,13 +15409,67 @@ function sendToTelegram(order, callback) {
                 var i = (y * W + x) * 4;
                 if ((px[i] + px[i + 1] + px[i + 2]) / 3 >= 160) bits[y * wb + (x >> 3)] |= (0x80 >> (x & 7));
             }
+            // Crop away empty rows and columns so less data goes over Bluetooth
+            var top = 0, bot = H - 1, lb = wb, rb = -1;
+            function rowEmpty(y) { for (var k = 0; k < wb; k++) if (bits[y * wb + k] !== 0xff) return false; return true; }
+            while (top < H && rowEmpty(top)) top++;
+            while (bot > top && rowEmpty(bot)) bot--;
+            for (var yy = top; yy <= bot; yy++) for (var k = 0; k < wb; k++) if (bits[yy * wb + k] !== 0xff) { if (k < lb) lb = k; if (k > rb) rb = k; }
+            if (top >= H || rb < 0) { top = 0; bot = 0; lb = 0; rb = 0; }
+            var cw = rb - lb + 1, ch = bot - top + 1, crop = new Uint8Array(cw * ch);
+            for (var r = 0; r < ch; r++) crop.set(bits.subarray((top + r) * wb + lb, (top + r) * wb + lb + cw), r * cw);
+            bits = crop;
             var enc = new TextEncoder();
-            var a = enc.encode('SIZE ' + DIMS.w + ' mm,' + DIMS.h + ' mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nSPEED 5\r\nDENSITY 10\r\nCLS\r\nBITMAP 0,0,' + wb + ',' + H + ',0,');
+            var a = enc.encode('SIZE ' + DIMS.w + ' mm,' + DIMS.h + ' mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nSPEED 5\r\nDENSITY 10\r\nCLS\r\nBITMAP ' + (lb * 8) + ',' + top + ',' + cw + ',' + ch + ',0,');
             var b = enc.encode('\r\nPRINT 1,' + (copies || 1) + '\r\n');
             var all = new Uint8Array(a.length + bits.length + b.length);
             all.set(a, 0); all.set(bits, a.length); all.set(b, a.length + bits.length);
             return all;
         }
+
+        // Turn the label picture into pure black & white (small file, quick to print)
+        function bwPng(c) {
+            var ctx = c.getContext('2d'), im = ctx.getImageData(0, 0, c.width, c.height), d = im.data;
+            for (var i = 0; i < d.length; i += 4) {
+                var v = (d[i] + d[i + 1] + d[i + 2]) / 3 >= 160 ? 255 : 0;
+                d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+            }
+            ctx.putImageData(im, 0, 0);
+            return c.toDataURL('image/png');
+        }
+
+        // Print button: print finished pictures of each label, so the browser
+        // can't re-layout the text or resize the QR (it can only scale the whole label)
+        window.gkPrintExact = async function() {
+            var lbls = document.querySelectorAll('.lbl-wrap .lbl');
+            if (!lbls.length) { window.print(); return; }
+            var box = document.getElementById('gkPrintImgs');
+            if (box) box.remove();
+            box = document.createElement('div'); box.id = 'gkPrintImgs';
+            var cache = {}, jobs = [];
+            for (var i = 0; i < lbls.length; i++) {
+                var key = lbls[i].innerHTML;
+                if (!cache[key]) cache[key] = bwPng(drawLabel(lbls[i], PRINT_DPI));
+                var im = document.createElement('img'); im.src = cache[key];
+                box.appendChild(im);
+                if (im.decode) jobs.push(im.decode().catch(function() {}));
+            }
+            document.body.appendChild(box);
+            document.body.classList.add('gk-img-print');
+            await Promise.all(jobs);
+            setTimeout(function() {
+                window.print();
+                setTimeout(function() { document.body.classList.remove('gk-img-print'); }, 500);
+            }, 100);
+        };
+
+        window.btForget = function() {
+            try { localStorage.removeItem(SAVED_KEY); } catch (e) {}
+            if (bt.dev && bt.dev.forget) bt.dev.forget().catch(function() {});
+            bt.dev = null; bt.ch = null;
+            alert('Printer forgotten. Press Bluetooth to choose a printer again.');
+        };
+        if (btn) btn.addEventListener('contextmenu', function(e) { e.preventDefault(); if (confirm('Choose a different printer?')) window.btForget(); });
 
         window.btPrint = async function() {
             if (!navigator.bluetooth) { alert('Bluetooth printing needs Google Chrome on Android.'); return; }
@@ -15511,7 +15600,9 @@ function sendToTelegram(order, callback) {
             '.s-share{background:#4a90d9;color:#fff}.s-strip{background:#e67e22;color:#fff}' +
             '.s-all{background:#9b59b6;color:#fff}.s-close{background:#e53e3e;color:#fff}' +
             '#lblCounter{color:#fff;font-size:13px;font-weight:600;margin-bottom:6px}' +
-            '@media print{#bar,#sharePreview{display:none!important}body{background:#fff;padding:0}#preview{padding:0;gap:0}.lbl-wrap{box-shadow:none}}' +
+            '#gkPrintImgs{display:none}' +
+            '@media print{body.gk-img-print #preview{display:none!important}body.gk-img-print #gkPrintImgs{display:block!important}#gkPrintImgs img{display:block;width:' + dims.w + 'mm;height:' + dims.h + 'mm;object-fit:contain;object-position:left center;break-after:page;page-break-after:always}#gkPrintImgs img:last-child{break-after:auto;page-break-after:auto}' +
+            '#bar,#sharePreview{display:none!important}html,body{width:' + dims.w + 'mm;margin:0!important}body{background:#fff;padding:0!important}#preview{display:block!important;padding:0;gap:0}.lbl-wrap{box-shadow:none;width:' + dims.w + 'mm;height:' + dims.h + 'mm;overflow:hidden;break-after:page;page-break-after:always}.lbl-wrap:last-child{break-after:auto;page-break-after:auto}.lbl{break-after:auto;page-break-after:auto}}' +
             '</style></head><body>' +
             '<div id="preview">' + labelsHtml + '</div>' +
             '<div id="sharePreview">' +
@@ -15526,7 +15617,7 @@ function sendToTelegram(order, callback) {
             '<button class="s-close" onclick="document.getElementById(\'sharePreview\').classList.remove(\'show\')">&#10005;</button>' +
             '</div></div>' +
             '<div id="bar"><div id="btns">' +
-            '<button class="bp" onclick="window.print()">&#128424; Print</button>' +
+            '<button class="bp" onclick="(window.gkPrintExact||window.print)()">&#128424; Print</button>' +
             '<button class="bpdf" onclick="downloadPDF()">&#11015; Download PDF</button>' +
             '<button class="bsh" onclick="makeImgs()">&#128247; Images</button>' +
             '<button id="btBtn" style="display:none;background:#1f6feb;color:#fff" onclick="btPrint()">&#128246; Bluetooth</button>' +
