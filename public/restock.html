@@ -2586,8 +2586,11 @@ async function storeBuildPlan(entries, prefixRaw, defCategory){
   const plan = [];
   const skipped = [];
   const rows = [];  // every file item in order, for the preview table
+  // Read every Home card at once (was one slow round trip per item).
+  const histSnaps = await Promise.all(entries.map(e => db.collection('restockTool_history').doc(e.key).get()));
+  let ei = -1;
   for(const e of entries){
-    const hist = await db.collection('restockTool_history').doc(e.key).get();
+    const hist = histSnaps[++ei];
     const hd = hist.exists ? (hist.data() || {}) : {};
     // Already in the app: created by an earlier import, or linked by hand to
     // an existing store product (a re-order of something you already sell).
@@ -2780,6 +2783,7 @@ document.getElementById('csvImportBtn').onclick = async () => {
       // Re-order of an item already in the catalog: keep the sizes from earlier
       // orders and add any new ones, instead of replacing the list.
       const prevCard = historyCache.find(h => h.id === id);
+      if(prevCard) delete data.image;  // re-import must not blank the photo the Home card already has
       if(prevCard && Array.isArray(prevCard.sizes) && prevCard.sizes.length){
         data.sizes = Array.from(new Set([...prevCard.sizes, ...data.sizes]));
       }
@@ -2804,23 +2808,33 @@ document.getElementById('csvImportBtn').onclick = async () => {
       ? `Added ${importCount} product${importCount === 1 ? '' : 's'} from your order history to your catalog.`
       : `Saved ${importCount} product${importCount === 1 ? '' : 's'}, but ${failCount} failed to save — likely a permissions issue. Check your Firestore rules are published, then try again.`;
     if(storePush && failCount === 0){
+      const PW1 = ' Checking the store app and numbering the new items... please wait and do not refresh the page.';
+      resultEl.textContent += PW1;
       try{
         const r = await storePushEntries(csvOrderEntries, storePrefix, storeCategory);
+        resultEl.textContent = resultEl.textContent.replace(PW1, '');
         if(r.cancelled) resultEl.textContent += ' Store app: cancelled, nothing created.';
         else if(r.created) resultEl.textContent += ` Store app: created ${r.created} item${r.created === 1 ? '' : 's'} (${r.groupsText}) with stock 0.` + (r.skipped ? ` ${r.skipped} already existed, skipped.` : '');
         else resultEl.textContent += ` Store app: nothing new to create${r.skipped ? ' (' + r.skipped + ' already exist)' : ''}.`;
       }catch(err){
         console.warn('Store push failed:', err);
+        resultEl.textContent = resultEl.textContent.replace(PW1, '');
         resultEl.textContent += ' Store app: FAILED, nothing was created (' + err.message + ').';
       }
     }
     if(db && failCount === 0){
+      const PW2 = ' Adding to the Receiving list... please wait.';
+      resultEl.textContent += PW2;
       try{
         const q = await incomingQueue(csvOrderEntries, csvOrderKey);
+        resultEl.textContent = resultEl.textContent.replace(PW2, '');
         if(q.queued) resultEl.textContent += ` ${q.pieces} piece${q.pieces === 1 ? '' : 's'} (${q.queued} item${q.queued === 1 ? '' : 's'}) waiting to receive — check them on the Receiving tab when the goods arrive.`;
         if(q.already) resultEl.textContent += ` ${q.already} item${q.already === 1 ? ' was' : 's were'} already queued or received from this order.`;
+        if(q.unlinked) resultEl.textContent += ` WARNING: ${q.unlinked} item${q.unlinked === 1 ? ' was' : 's were'} NOT added to Receiving because ${q.unlinked === 1 ? 'it is' : 'they are'} not linked to a Main Store product. Tick "Also create these items in the Goat Kids store app" and import the same file again, or link the item on the Home tab.`;
+        if(!q.queued && !q.already && !q.unlinked) resultEl.textContent += ' Nothing was added to Receiving.';
       }catch(err){
         console.warn('Queue incoming failed:', err);
+        resultEl.textContent = resultEl.textContent.replace(PW2, '');
         resultEl.textContent += ' Could not save the ordered quantities (' + err.message + ').';
       }
     }
@@ -2872,14 +2886,16 @@ async function incomingQueue(entries, orderKey){
   const batchId = 'r' + Date.now();
   const key = orderKey || batchId;
   const wb = db.batch();
-  let queued = 0, pieces = 0, already = 0;
+  let queued = 0, pieces = 0, already = 0, unlinked = 0;
+  const qSnaps = await Promise.all(entries.map(e => db.collection('restockTool_history').doc(e.key || e.offerId).get()));
+  let qi = -1;
   for(const e of entries){
+    const hist = qSnaps[++qi];
     if(!(e.qtyTotal > 0)) continue;
     const hid = e.key || e.offerId;
-    const hist = await db.collection('restockTool_history').doc(hid).get();
     const hd = hist.exists ? (hist.data() || {}) : {};
     const pid = importLinkedProduct(hd, docs);
-    if(!pid || !live[pid]) continue;
+    if(!pid || !live[pid]){ unlinked++; continue; }
     const pending = Object.entries(hd.incoming || {});
     // Same order already waiting for this product: keep it — unless nothing has
     // been counted yet and the quantity changed (e.g. colours now split).
@@ -2901,7 +2917,7 @@ async function incomingQueue(entries, orderKey){
     queued++; pieces += e.qtyTotal;
   }
   if(queued) await wb.commit();
-  return { queued, pieces, already };
+  return { queued, pieces, already, unlinked };
 }
 
 // ---------- Marketing type (Birthday / Wedding / Both) ----------
