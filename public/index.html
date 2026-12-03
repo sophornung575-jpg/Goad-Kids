@@ -258,7 +258,7 @@
         .size-option:hover:not(.disabled){border-color:var(--primary)}.size-option.selected{background:var(--primary);color:#fff;border-color:var(--primary)}
         .size-option.disabled{opacity:0.4;cursor:not-allowed;text-decoration:line-through}
         .size-stock-badge{position:absolute;top:-6px;right:-6px;background:var(--dark);color:#fff;font-size:0.55rem;padding:0.1rem 0.3rem;border-radius:10px;font-weight:600}
-        .product-actions{display:flex;gap:0.4rem;margin-top:0.5rem}.btn-add-to-cart{flex:1;padding:0.5rem;font-size:0.85rem;font-weight:600}
+        .product-actions{display:flex;gap:0.4rem;margin-top:0.5rem}.btn-tg-chat{color:#229ED9;border-color:#229ED9;padding:0.5rem 0.7rem;font-size:1.1rem;line-height:1}.btn-tg-chat:hover{background:#229ED9;color:#fff}.btn-add-to-cart{flex:1;padding:0.5rem;font-size:0.85rem;font-weight:600}
         .cart-container{background:#fff;border-radius:var(--radius-lg);padding:1.5rem;box-shadow:var(--shadow)}
         .cart-empty{text-align:center;padding:3rem}.cart-empty-icon{font-size:3rem;color:var(--gray-light);margin-bottom:1rem}
         .cart-item{display:grid;grid-template-columns:auto 1fr auto auto;gap:1rem;align-items:center;padding:1rem;border-bottom:1px solid var(--gray-light)}
@@ -3497,6 +3497,24 @@ function sendToTelegram(order, callback) {
             localStorage.setItem('goatNewOrderQueue', JSON.stringify(q));
         } catch (e) {}
     }
+    // "Chat on Telegram" on a product card: opens the shop bot with this item attached
+    // (the bot shows the item's photo card, then the customer asks their question).
+    function askAboutProduct(pid) {
+        var user = encodeURIComponent(GK_TELEGRAM_BOT || GK_TELEGRAM_USER);
+        var param = ('p_' + String(pid)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+        var webUrl = 'https://t.me/' + user + '?start=' + param;
+        var appUrl = 'tg://resolve?domain=' + user + '&start=' + param;
+        if (window.GK_TG) { try { window.GK_TG.openTelegramLink(webUrl); return; } catch (e) {} }
+        var isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+        if (!isPhone) { window.open(webUrl, '_blank', 'noopener'); return; }
+        var left = false, onHide = function() { if (document.hidden) left = true; };
+        document.addEventListener('visibilitychange', onHide);
+        window.location.href = appUrl;
+        setTimeout(function() {
+            document.removeEventListener('visibilitychange', onHide);
+            if (!left && !document.hidden) window.location.href = webUrl;
+        }, 1800);
+    }
     function _gkOpenTelegram(text) {
         var user = encodeURIComponent(GK_TELEGRAM_USER);
         var webUrl = 'https://t.me/' + user + '?text=' + encodeURIComponent(text);
@@ -6438,7 +6456,7 @@ function sendToTelegram(order, callback) {
                 '<div class="product-stock ' + sc + '"><i class="fas ' + (total > 0 ? 'fa-check-circle' : 'fa-times-circle') + '"></i> ' + st + ' (' + total + ')</div>' +
                 sz +
                 '<div class="product-actions"><button class="btn btn-primary btn-add-to-cart" onclick="event.stopPropagation();addToCart(\'' + p.id + '\')" ' + (!hasStock(p) ? 'disabled' : '') + '><i class="fas fa-cart-plus"></i> Add</button>' +
-                '<button class="btn btn-outline btn-small" onclick="openProductDetail(\'' + p.id + '\')" title="View Details"><i class="fas fa-eye"></i></button>' +
+                '<button class="btn btn-outline btn-small btn-tg-chat" onclick="event.stopPropagation();askAboutProduct(\'' + p.id + '\')" title="Chat about this item on Telegram" aria-label="Chat about this item on Telegram"><i class="fab fa-telegram-plane"></i></button>' +
                 '</div>' +
                 '</div></div>';
             h += card;
