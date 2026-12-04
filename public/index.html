@@ -1143,6 +1143,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                                 </div>
                                 <div class="store-info-item"><small>Cloud Sync</small><button class="btn btn-success w-full" onclick="syncToFirebase()"><i class="fas fa-cloud-upload-alt"></i> Sync to Cloud</button>
                                     <button class="btn btn-outline btn-small w-full" style="margin-top:6px" onclick="copyCostPricesFromStore271()"><i class="fas fa-dollar-sign"></i> Copy Cost Prices from Goat Kids 271 → All Stores</button>
+                                    <button class="btn btn-outline btn-small w-full" style="margin-top:6px" onclick="copySellingPricesFromStore271()"><i class="fas fa-tag"></i> Copy Selling Prices from Goat Kids 271 → All Stores</button>
                                     <button class="btn btn-outline btn-small w-full" style="margin-top:6px" onclick="copyPhotosFromStore271()"><i class="fas fa-images"></i> Copy Photos from Goat Kids 271 → All Stores</button>
                                     <button class="btn btn-outline btn-small w-full" style="margin-top:6px" onclick="copyPromoPricesToAllStores()"><i class="fas fa-tags"></i> Copy Discounts from this store → All Stores</button>
                                 </div>
@@ -5240,6 +5241,72 @@ function sendToTelegram(order, callback) {
         } catch (e) {
             console.error('Copy discounts failed:', e);
             showToast('Copy discounts failed — check your connection and try again', 'error');
+        }
+    }
+
+    // Copy the SELLING price (the price customers pay) from Goat Kids 271 to Main Store & Goat Kids PH.
+    // Matches products by slug (falls back to the name-derived slug), like the cost-price copy.
+    // It first counts how many prices would change and asks before writing anything.
+    async function copySellingPricesFromStore271() {
+        if (!db) { showToast('Firebase offline', 'error'); return; }
+        var SOURCE_STORE = 'GOAT-GOAT-KIDS-271-0889';
+        var TARGET_STORES = [
+            { id: 'GOAT-1979', name: 'Main Store' },
+            { id: 'GOAT-GOAT-KIDS-PH-6012', name: 'Goat Kids PH' }
+        ];
+        function normKey(name, slug) { return (slug && String(slug).trim()) ? String(slug).trim().toLowerCase() : makeSlug(name || ''); }
+        try {
+            var srcSnap = await db.collection('stores').doc(SOURCE_STORE).collection('products').get();
+            var srcMap = {};
+            srcSnap.forEach(function(d) {
+                var dt = d.data();
+                if (isDeletedProductDoc(dt)) return;
+                var pr = Number(dt.price);
+                if (pr > 0) srcMap[normKey(dt.name, dt.slug)] = { name: dt.name || '', price: pr };
+            });
+            var srcCount = Object.keys(srcMap).length;
+            if (!srcCount) { showToast('No selling prices found in Goat Kids 271', 'error'); return; }
+
+            // Work out what would change, per store
+            var plan = [], notFound = {};
+            for (var t = 0; t < TARGET_STORES.length; t++) {
+                var store = TARGET_STORES[t], matchedKeys = {};
+                var tgtSnap = await db.collection('stores').doc(store.id).collection('products').get();
+                tgtSnap.forEach(function(d) {
+                    var dt = d.data();
+                    if (isDeletedProductDoc(dt)) return;
+                    var key = normKey(dt.name, dt.slug), src = srcMap[key];
+                    if (!src) return;
+                    matchedKeys[key] = true;
+                    if (Number(dt.price) !== src.price) plan.push({ storeId: store.id, storeName: store.name, id: d.id, name: dt.name || d.id, oldPrice: Number(dt.price) || 0, newPrice: src.price });
+                });
+                notFound[store.name] = Object.keys(srcMap).filter(function(k) { return !matchedKeys[k]; }).length;
+            }
+            console.log('Selling price copy plan:', plan.length, 'change(s)');
+            plan.forEach(function(m) { console.log('  ' + m.storeName + ' | ' + m.name + ': $' + m.oldPrice.toFixed(2) + ' → $' + m.newPrice.toFixed(2)); });
+            if (!plan.length) { showToast('All matching products already have the same selling price as 271.', 'success'); return; }
+            var sample = plan.slice(0, 8).map(function(m) { return m.storeName + ' · ' + m.name + ': $' + m.oldPrice.toFixed(2) + ' → $' + m.newPrice.toFixed(2); }).join('\n');
+            if (!confirm('Copy SELLING prices from Goat Kids 271?\n\n' + plan.length + ' price(s) will change in Main Store / Goat Kids PH, for example:\n' + sample + (plan.length > 8 ? '\n… and ' + (plan.length - 8) + ' more (full list in the console)' : '') + '\n\nContinue?')) return;
+
+            for (var i = 0; i < plan.length; i += 400) {
+                var batch = db.batch();
+                plan.slice(i, i + 400).forEach(function(m) {
+                    batch.update(db.collection('stores').doc(m.storeId).collection('products').doc(m.id), { price: m.newPrice, updatedAt: new Date().toISOString() });
+                });
+                await batch.commit();
+            }
+            showToast('Selling prices copied to ' + plan.length + ' product(s).', 'success');
+            console.log('Selling prices copied. Items in 271 not found in a store: ', notFound);
+
+            // refresh this device's copy if we are sitting on one of the target stores
+            var mine = plan.filter(function(m) { return m.storeId === STATE.storeId; });
+            if (mine.length) {
+                mine.forEach(function(m) { var lp = STATE.products.find(function(x) { return x.id === m.id; }); if (lp) lp.price = m.newPrice; });
+                saveProducts(); renderInventory(); renderProducts();
+            }
+        } catch (e) {
+            console.error('Selling price copy failed:', e);
+            showToast('Copy failed - check console', 'error');
         }
     }
 
