@@ -152,8 +152,15 @@ async function main() {
                         bySlug[slug].id = p.id;
                         if (parseFloat(p.price) > 0) bySlug[slug].price = parseFloat(p.price);
                     }
-                    if ((!bySlug[slug].images || !bySlug[slug].images.length) && p.images && p.images.length) {
-                        bySlug[slug].images = p.images;
+                }
+                // Photo: use the selling store's photo first (Goat Kids 271, then PH, then Main Store),
+                // so photos updated in 271 reach Facebook even if Main Store still has an old one.
+                {
+                    const pri = store.id === SELLING_STORES[0] ? 3 : store.id === SELLING_STORES[1] ? 2 : 1;
+                    const real = (p.images || []).filter(u => typeof u === 'string' && u.trim() && u.indexOf('images.unsplash.com/photo-1583743814966') === -1);
+                    if (real.length && pri > (bySlug[slug].imgPri || 0)) {
+                        bySlug[slug].images = real;
+                        bySlug[slug].imgPri = pri;
                     }
                 }
 
