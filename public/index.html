@@ -907,7 +907,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                                 <div class="form-group"><label data-translate="productName">Product Name</label><input type="text" id="productName" class="form-control" data-translate="enterProductName" placeholder="Enter product name"></div>
                                 <div class="form-group"><label data-translate="priceUsd">Price ($)</label><input type="number" id="productPrice" class="form-control" placeholder="0.00" step="0.01"></div>
                                 <div class="form-group"><label data-translate="costPriceUsd">Cost of Production ($)</label><input type="number" id="productCostPrice" class="form-control" placeholder="0.00" step="0.01" min="0"><small style="color:var(--gray);font-size:0.72rem" data-translate="costPriceHint">What it costs you to make/stock this item (optional)</small></div>
-                                <div class="form-group"><label>Promotion Price ($)</label><input type="number" id="productPromoPrice" class="form-control" placeholder="Leave empty = no promotion" step="0.01" min="0"><small style="color:var(--gray);font-size:0.72rem">Shown as <s>normal price</s> + promotion price</small></div>
+                                <div class="form-group"><label>Promotion Discount (%)</label><input type="number" id="productPromoPrice" class="form-control" placeholder="e.g. 10 = 10% off. Empty = no promotion" step="0.01" min="0" max="99.99" oninput="updatePromoPreview('productPromoPrice','productPrice','productPromoPreview')"><small id="productPromoPreview" style="color:var(--gray);font-size:0.72rem">Promotion price = normal price minus this %</small></div>
                                 <div class="form-group"><label data-translate="category">Category</label>
                                     <select id="productCategory" class="form-control">
                                         <option value="" data-translate="selectLbl">Select</option>
@@ -1960,9 +1960,9 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                     <option value="Baby Shoes">Baby Shoes</option>
                 </select>
             </div>
-            <div class="form-group"><label>Price ($)</label><input type="number" id="editProductPrice" class="form-control" step="0.01"></div>
+            <div class="form-group"><label>Price ($)</label><input type="number" id="editProductPrice" class="form-control" step="0.01" oninput="updatePromoPreview('editProductPromoPrice','editProductPrice','editProductPromoPreview')"></div>
             <div class="form-group"><label>Cost of Production ($)</label><input type="number" id="editProductCostPrice" class="form-control" step="0.01" min="0" placeholder="0.00"><small style="color:var(--gray);font-size:0.72rem">What it costs you to make/stock this item (optional)</small></div>
-            <div class="form-group"><label>Promotion Price ($)</label><input type="number" id="editProductPromoPrice" class="form-control" step="0.01" min="0" placeholder="Leave empty = no promotion"><small style="color:var(--gray);font-size:0.72rem">Shown as <s>normal price</s> + promotion price. Clear it to end the promotion.</small></div>
+            <div class="form-group"><label>Promotion Discount (%)</label><input type="number" id="editProductPromoPrice" class="form-control" step="0.01" min="0" max="99.99" placeholder="e.g. 10 = 10% off. Empty = no promotion" oninput="updatePromoPreview('editProductPromoPrice','editProductPrice','editProductPromoPreview')"><small id="editProductPromoPreview" style="color:var(--gray);font-size:0.72rem">Promotion price = normal price minus this %. Clear it to end the promotion.</small></div>
             <div class="form-group"><label>Images</label>
                 <div class="image-preview-container" id="editImagePreviewContainer"></div>
                 <div class="flex gap-2 mt-4"><input type="text" id="editImageUrlInput" class="form-control" placeholder="Add image URL"><button class="btn btn-outline btn-small" onclick="addEditImageUrl()">Add</button></div>
@@ -6047,14 +6047,31 @@ function sendToTelegram(order, callback) {
         if (pr == null) return '$' + base.toFixed(2);
         return '<span class="price-old">$' + base.toFixed(2) + '</span><span class="price-promo">$' + pr.toFixed(2) + '</span><span class="promo-off">-' + promoOffPct(p) + '%</span>';
     }
+    // Staff type a discount PERCENT; the saved promoPrice is still a plain number (price after discount).
+    function promoFromPercent(pct, price) { return Math.round(price * (1 - pct / 100) * 100) / 100; }
     function readPromoInput(id, price) { // -> {ok, value}; empty = no promotion
         var el = document.getElementById(id);
         var raw = el ? el.value.trim() : '';
         if (raw === '') return { ok: true, value: null };
-        var v = parseFloat(raw);
-        if (isNaN(v) || v <= 0) { showToast('Enter a valid promotion price, or leave it empty', 'error'); return { ok: false }; }
-        if (!(v < price)) { showToast('Promotion price must be lower than the normal price ($' + Number(price).toFixed(2) + ')', 'error'); return { ok: false }; }
-        return { ok: true, value: Math.round(v * 100) / 100 };
+        // Untouched edit box: keep the saved promo price exactly (no cent drift from rounding the %)
+        if (el.dataset.origPct === raw && el.dataset.origBase === String(price) && el.dataset.origPromo) {
+            return { ok: true, value: parseFloat(el.dataset.origPromo) };
+        }
+        var pct = parseFloat(raw);
+        if (isNaN(pct) || pct <= 0 || pct >= 100) { showToast('Enter a discount between 0 and 100 %, or leave it empty', 'error'); return { ok: false }; }
+        var v = promoFromPercent(pct, price);
+        if (!(v > 0) || !(v < price)) { showToast('That discount gives no lower price. Try a bigger %', 'error'); return { ok: false }; }
+        return { ok: true, value: v };
+    }
+    function updatePromoPreview(inId, priceId, outId) {
+        var out = document.getElementById(outId); if (!out) return;
+        var raw = (document.getElementById(inId).value || '').trim();
+        var pr = parseFloat((document.getElementById(priceId) || {}).value);
+        if (raw === '') { out.textContent = 'Promotion price = normal price minus this %'; return; }
+        var pct = parseFloat(raw);
+        if (isNaN(pct) || pct <= 0 || pct >= 100) { out.textContent = 'Enter a % between 0 and 100'; return; }
+        if (isNaN(pr) || pr <= 0) { out.textContent = 'Enter the normal price first'; return; }
+        out.innerHTML = 'Promotion price = <b>$' + promoFromPercent(pct, pr).toFixed(2) + '</b> (was <s>$' + pr.toFixed(2) + '</s>)';
     }
     // Puts the product's current promotion onto a cart line (per piece), or removes an old one.
     // A manual % / $ discount set by staff is left alone.
@@ -6103,7 +6120,7 @@ function sendToTelegram(order, callback) {
         }
         document.getElementById('productName').value = ''; document.getElementById('productPrice').value = ''; document.getElementById('productCategory').value = '';
         if (costEl) costEl.value = '';
-        var promoEl0 = document.getElementById('productPromoPrice'); if (promoEl0) promoEl0.value = '';
+        var promoEl0 = document.getElementById('productPromoPrice'); if (promoEl0) promoEl0.value = ''; updatePromoPreview('productPromoPrice','productPrice','productPromoPreview');
         STATE.newProductSizes = []; STATE.newProductImages = [];
         renderNewProductSizes(); renderImagePreviews();
         renderProducts(); renderInventory(); updateAdminBadges();
@@ -6149,7 +6166,13 @@ function sendToTelegram(order, callback) {
         var editCostEl = document.getElementById('editProductCostPrice');
         if (editCostEl) editCostEl.value = (p.costPrice != null && p.costPrice !== '') ? p.costPrice : '';
         var editPromoEl = document.getElementById('editProductPromoPrice');
-        if (editPromoEl) editPromoEl.value = (p.promoPrice != null && p.promoPrice !== '') ? p.promoPrice : '';
+        if (editPromoEl) {
+            var _pp = (p.promoPrice != null && p.promoPrice !== '') ? parseFloat(p.promoPrice) : NaN;
+            var _pct = (!isNaN(_pp) && p.price > 0) ? String(Math.round((1 - _pp / p.price) * 10000) / 100) : '';
+            editPromoEl.value = _pct;
+            editPromoEl.dataset.origPct = _pct; editPromoEl.dataset.origBase = String(p.price); editPromoEl.dataset.origPromo = isNaN(_pp) ? '' : String(_pp);
+            updatePromoPreview('editProductPromoPrice', 'editProductPrice', 'editProductPromoPreview');
+        }
         var reasonEl = document.getElementById('editRevisionReason');
         var customEl = document.getElementById('editRevisionReasonCustom');
         if (reasonEl) reasonEl.value = '';
