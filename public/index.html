@@ -1128,12 +1128,18 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                         <div id="settingsContent" style="display:none">
                         <!-- Receipt points QR switch (master account only) -->
                         <div class="admin-card" id="pointsQrCard" style="display:none">
-                            <div class="admin-card-header"><div class="admin-card-title"><i class="fas fa-qrcode" style="color:var(--primary)"></i> Receipt Points QR (Telegram)</div></div>
+                            <div class="admin-card-header"><div class="admin-card-title"><i class="fas fa-star" style="color:var(--primary)"></i> Customer Points (Telegram)</div></div>
                             <label style="display:flex;align-items:center;gap:0.75rem;cursor:pointer;padding:0.25rem 0">
                                 <input type="checkbox" id="pointsQrToggle" onchange="setPointsQrEnabled(this.checked)" style="width:1.3rem;height:1.3rem;accent-color:var(--primary)">
                                 <span style="font-weight:600" id="pointsQrState">…</span>
                             </label>
-                            <p style="font-size:0.8rem;color:var(--gray);margin-top:0.4rem">When ON, receipts with a customer phone number print a small QR that links the customer's Telegram to @Goatkids002_bot. Applies to all stores and devices. Only the master account can change this.</p>
+                            <p style="font-size:0.8rem;color:var(--gray);margin-top:0.4rem">When ON, every confirmed sale with a phone number earns points, and receipts print a small QR. Scanning it opens the Goat Kids mini app in Telegram with the customer's points. When OFF, no points are earned and no QR prints. Applies to all stores and devices. Only the master account can change this.</p>
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.6rem;margin-top:0.6rem">
+                                <div><small>Points per $1 spent</small><input type="number" id="ptsRate" class="form-control" min="0" step="0.5" value="1"></div>
+                                <div><small>Points needed for a voucher</small><input type="number" id="ptsVoucherPts" class="form-control" min="1" step="1" value="100"></div>
+                                <div><small>Voucher value ($)</small><input type="number" id="ptsVoucherVal" class="form-control" min="0" step="0.5" value="5"></div>
+                            </div>
+                            <button class="btn btn-primary btn-small" style="margin-top:0.6rem" onclick="savePointsRules()"><i class="fas fa-save"></i> Save points rules</button>
                         </div>
                         <!-- Store Info -->
                         <div class="admin-card">
@@ -6996,7 +7002,7 @@ function sendToTelegram(order, callback) {
             confirmedTimestamp: Date.now(),
             timestamp: order.timestamp || Date.now(),
             stockDeducted: true
-        });
+        }, gkLoyaltyFields(order));
 
         // ── Step 3: Commit locally FIRST — instant, never blocked by network.
         // Your Firebase connection has been unreliable, so waiting on it
@@ -7281,7 +7287,7 @@ function sendToTelegram(order, callback) {
                 status: 'confirmed', confirmedAt: new Date().toLocaleString(),
                 confirmedTimestamp: Date.now(), timestamp: ord.timestamp || Date.now(),
                 stockDeducted: true
-            }));
+            }, gkLoyaltyFields(ord)));
         }
 
         // ── Step 3: If Firebase online → write everything atomically in chunks of 400 (Firestore batch limit) ──
@@ -8205,20 +8211,46 @@ function sendToTelegram(order, callback) {
     }
     // ── Master-only ON/OFF switch for the receipt points QR, saved in _admin_/receiptSettings ──
     var _gkPointsQrOn = true;
+    var _gkPointsRules = { rate: 1, voucherPoints: 100, voucherValue: 5 };
     try { _gkPointsQrOn = localStorage.getItem('goatPointsQrOn') !== '0'; } catch (e) {}
+    try { var _pr = JSON.parse(localStorage.getItem('goatPointsRules') || 'null'); if (_pr) _gkPointsRules = _pr; } catch (e) {}
+    // phone → one key for every format (+855 93…, 093…, 93 …)
+    function gkPhoneKey(ph) {
+        var d = String(ph || '').replace(/\D/g, '');
+        if (d.indexOf('855') === 0) d = '0' + d.slice(3);
+        if (d && d.charAt(0) !== '0') d = '0' + d;
+        return d.length >= 8 ? d : '';
+    }
+    // Added to every confirmed order: phoneKey + points earned (only while points are ON)
+    function gkLoyaltyFields(o) {
+        try {
+            if (!_gkPointsQrOn || !o) return {};
+            var key = gkPhoneKey(o.customerPhone);
+            if (!key) return {};
+            var pts = Math.floor((Number(o.total) || 0) * (Number(_gkPointsRules.rate) || 0));
+            return { phoneKey: key, points: Math.max(0, pts) };
+        } catch (e) { return {}; }
+    }
+    setTimeout(function(){ try { getPointsQrEnabled(); } catch (e) {} }, 4000); // refresh rules after Firebase starts
     async function getPointsQrEnabled() {
         try {
             if (db) {
                 var snap = await db.collection('_admin_').doc('receiptSettings').get();
-                _gkPointsQrOn = !(snap.exists && snap.data().pointsQr === false);
-                try { localStorage.setItem('goatPointsQrOn', _gkPointsQrOn ? '1' : '0'); } catch (e) {}
+                var sd = snap.exists ? snap.data() : {};
+                _gkPointsQrOn = sd.pointsQr !== false;
+                _gkPointsRules = {
+                    rate: isFinite(sd.pointsPerDollar) ? Number(sd.pointsPerDollar) : 1,
+                    voucherPoints: sd.voucherPoints > 0 ? Number(sd.voucherPoints) : 100,
+                    voucherValue: isFinite(sd.voucherValue) ? Number(sd.voucherValue) : 5
+                };
+                try { localStorage.setItem('goatPointsQrOn', _gkPointsQrOn ? '1' : '0'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
             }
         } catch (e) { console.warn('Points QR setting not read, using last known:', e && e.message); }
         return _gkPointsQrOn;
     }
     function _pointsQrLabel(on) {
         var el = document.getElementById('pointsQrState');
-        if (el) { el.textContent = on ? 'ON — points QR prints on receipts' : 'OFF — no points QR on receipts'; el.style.color = on ? 'var(--success)' : 'var(--danger)'; }
+        if (el) { el.textContent = on ? 'ON — points are earned and the QR prints' : 'OFF — no points, no QR on receipts'; el.style.color = on ? 'var(--success)' : 'var(--danger)'; }
     }
     async function refreshPointsQrCard() {
         var card = document.getElementById('pointsQrCard');
@@ -8228,6 +8260,20 @@ function sendToTelegram(order, callback) {
         var on = await getPointsQrEnabled();
         var t = document.getElementById('pointsQrToggle'); if (t) t.checked = on;
         _pointsQrLabel(on);
+        var setv = function(id, v){ var el = document.getElementById(id); if (el) el.value = v; };
+        setv('ptsRate', _gkPointsRules.rate); setv('ptsVoucherPts', _gkPointsRules.voucherPoints); setv('ptsVoucherVal', _gkPointsRules.voucherValue);
+    }
+    async function savePointsRules() {
+        if (!isMasterUser()) { showToast('Only the master account can change this', 'error'); return; }
+        var num = function(id){ var v = parseFloat((document.getElementById(id) || {}).value); return isFinite(v) ? v : NaN; };
+        var r = { pointsPerDollar: num('ptsRate'), voucherPoints: Math.round(num('ptsVoucherPts')), voucherValue: num('ptsVoucherVal') };
+        if (!(r.pointsPerDollar >= 0) || !(r.voucherPoints >= 1) || !(r.voucherValue >= 0)) { showToast('Please enter valid numbers', 'error'); return; }
+        try {
+            await db.collection('_admin_').doc('receiptSettings').set(Object.assign({ updatedAt: Date.now() }, r), { merge: true });
+            _gkPointsRules = { rate: r.pointsPerDollar, voucherPoints: r.voucherPoints, voucherValue: r.voucherValue };
+            try { localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
+            showToast('Points rules saved', 'success');
+        } catch (e) { showToast('Could not save: ' + (e && e.message), 'error'); }
     }
     async function setPointsQrEnabled(on) {
         var t = document.getElementById('pointsQrToggle');
@@ -8258,7 +8304,7 @@ function sendToTelegram(order, callback) {
             }
             var param = 'r_' + sid + '__' + order.orderId + '__' + order.tgCode;
             if (param.length > 64) return '';
-            var url = 'https://t.me/' + GK_TELEGRAM_BOT + '?start=' + param;
+            var url = 'https://t.me/' + GK_TELEGRAM_BOT + '?startapp=' + param; // opens the mini app straight away
             await _gkLoadQrLib();
             var qr = window.qrcode(0, 'L'); qr.addData(url); qr.make();
             var n = qr.getModuleCount(), mod = 6, q = (n + 2) * mod;
@@ -17733,6 +17779,85 @@ window.GK_TG = null;
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(start, 0); });
     else start();
+})();
+</script>
+
+<script>
+// =====================================================================
+// CUSTOMER POINTS POP-UP (Telegram mini app)
+//   Receipt QR → t.me/Goatkids002_bot?startapp=r_<store>__<order>__<code>
+//   The mini app opens, links the customer's Telegram to the phone on that
+//   receipt (checked on the server) and shows their points.
+//   startapp=points → just shows "my points".
+// =====================================================================
+(function () {
+    var API = 'https://asia-southeast2-goat-kids-store.cloudfunctions.net/loyaltyApi';
+    var wa = window.Telegram && window.Telegram.WebApp;
+    if (!wa || !wa.initData) return;
+    var sp = (wa.initDataUnsafe && wa.initDataUnsafe.start_param) || '';
+    var action = sp.indexOf('r_') === 0 ? 'link' : (sp === 'points' ? 'me' : '');
+    if (!action) return;
+    var u = (wa.initDataUnsafe && wa.initDataUnsafe.user) || {};
+    var KH = u.language_code === 'km';
+    var L = function (en, km) { return KH ? km : en; };
+    var esc = function (x) { return String(x == null ? '' : x).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); };
+
+    var ov = document.createElement('div');
+    ov.id = 'gkPointsPopup';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit';
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#fff;border-radius:20px;max-width:360px;width:100%;padding:22px 20px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,0.3);color:#2d3748';
+    ov.appendChild(box);
+    function close() { try { ov.remove(); } catch (e) {} }
+    function show(html) { box.innerHTML = html; if (!ov.parentNode) document.body.appendChild(ov); }
+    var btn = function (id, label, bg) { return '<button id="' + id + '" style="width:100%;margin-top:10px;padding:13px;border:none;border-radius:14px;font-size:16px;font-weight:700;background:' + bg + ';color:#fff;cursor:pointer">' + label + '</button>'; };
+    function wire() {
+        var b = document.getElementById('gkPtsShop'); if (b) b.onclick = close;
+    }
+
+    show('<div style="font-size:34px">⭐</div><div style="margin-top:8px;font-weight:600">' + L('Loading your points…', 'កំពុងបើកពិន្ទុរបស់អ្នក…') + '</div>');
+
+    fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: wa.initData, action: action, param: sp.slice(2) }) })
+    .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'error' }; }); })
+    .then(function (d) {
+        if (!d || !d.ok) {
+            var why = (d && d.error) || 'error';
+            var msg = why === 'used' ? L('This receipt QR was already used by another Telegram account.', 'QR នេះត្រូវបានប្រើរួចហើយ ដោយគណនី Telegram ផ្សេង។')
+                : why === 'not_linked' ? L('Scan the QR on your Goat Kids receipt to see your points.', 'សូមស្កេន QR លើវិក្កយបត្រ Goat Kids ដើម្បីមើលពិន្ទុរបស់អ្នក។')
+                : why === 'bad_code' ? L('Sorry, this receipt QR isn\'t valid. Please ask our staff.', 'សូមអភ័យទោស QR នេះមិនត្រឹមត្រូវទេ។ សូមសួរបុគ្គលិក។')
+                : L('Sorry, something went wrong. Please try again later.', 'សូមអភ័យទោស មានបញ្ហាបន្តិច។ សូមព្យាយាមម្តងទៀត។');
+            show('<div style="font-size:34px">🙏</div><div style="margin-top:8px;line-height:1.5">' + msg + '</div>' + btn('gkPtsShop', L('Go to shop', 'ទៅកាន់ហាង'), '#4a90d9'));
+            wire(); return;
+        }
+        var name = d.name ? ' ' + esc(d.name) : '';
+        var html = '<div style="font-size:15px;color:#718096">GOAT KIDS</div>' +
+            '<div style="font-size:20px;font-weight:800;margin-top:4px">' + L('Hello', 'សួស្តី') + name + ' 👋</div>' +
+            '<div style="font-size:13px;color:#718096;margin-top:2px">📱 ' + esc(d.phone) + '</div>';
+        if (!d.enabled) {
+            html += '<div style="margin:16px 0 4px;line-height:1.5">' + L('Your Telegram is linked to Goat Kids. Thank you for shopping with us! 💛', 'Telegram របស់អ្នកបានភ្ជាប់ជាមួយ Goat Kids។ សូមអរគុណដែលបានទិញទំនិញជាមួយយើង! 💛') + '</div>';
+        } else {
+            var vp = Number(d.voucherPoints) || 100, pts = Number(d.points) || 0;
+            var vouchers = Math.floor(pts / vp), left = vp - (pts % vp), pct = Math.round((pts % vp) / vp * 100);
+            if (action === 'link' && d.earnedNow > 0)
+                html += '<div style="margin-top:14px;display:inline-block;background:#c6f6d5;color:#276749;border-radius:20px;padding:5px 14px;font-weight:700">+' + d.earnedNow + ' ' + L('points from this receipt', 'ពិន្ទុពីវិក្កយបត្រនេះ') + '</div>';
+            html += '<div style="margin-top:14px;font-size:13px;color:#718096">' + L('Your points', 'ពិន្ទុរបស់អ្នក') + '</div>' +
+                '<div style="font-size:46px;font-weight:900;color:#d69e2e;line-height:1.1">' + pts + '</div>' +
+                '<div style="background:#edf2f7;border-radius:10px;height:10px;margin:12px 0 6px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:#d69e2e"></div></div>' +
+                '<div style="font-size:13px;line-height:1.5">' + L(left + ' more points for a $' + d.voucherValue + ' voucher', 'ត្រូវការ ' + left + ' ពិន្ទុទៀត ដើម្បីទទួលប័ណ្ណ $' + d.voucherValue) + '</div>';
+            if (vouchers > 0)
+                html += '<div style="margin-top:10px;background:#fefcbf;border-radius:12px;padding:10px;font-weight:700">🎁 ' + L('You have enough for ' + vouchers + ' voucher' + (vouchers > 1 ? 's' : '') + ' ($' + (vouchers * d.voucherValue) + ')', 'អ្នកមានពិន្ទុគ្រប់សម្រាប់ប័ណ្ណ ' + vouchers + ' ($' + (vouchers * d.voucherValue) + ')') + '</div>';
+            html += '<div style="font-size:12px;color:#718096;margin-top:10px">' + L('Earn points on every purchase with your phone number.', 'ទទួលពិន្ទុរាល់ការទិញ ដោយប្រើលេខទូរស័ព្ទរបស់អ្នក។') + '</div>';
+        }
+        html += btn('gkPtsShop', L('🛍 Shop now', '🛍 ទិញទំនិញឥឡូវនេះ'), '#d69e2e');
+        show(html); wire();
+        // let the bot send points updates & offers later (Telegram asks the customer once)
+        try { if (action === 'link' && wa.requestWriteAccess && wa.isVersionAtLeast && wa.isVersionAtLeast('6.9')) wa.requestWriteAccess(function () {}); } catch (e) {}
+    })
+    .catch(function () {
+        show('<div style="font-size:34px">📶</div><div style="margin-top:8px">' + L('No connection. Please try again.', 'គ្មានអ៊ីនធឺណិត។ សូមព្យាយាមម្តងទៀត។') + '</div>' + btn('gkPtsShop', 'OK', '#4a90d9'));
+        wire();
+    });
 })();
 </script>
 
