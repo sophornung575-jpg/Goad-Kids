@@ -704,6 +704,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                         <div class="cart-totals">
                             <div class="cart-total-row"><span data-translate="subtotal">Subtotal</span><span id="cartSubtotal">$0.00</span></div>
                             <div id="discountRow" class="cart-total-row hidden" style="color:var(--success)"><span id="discountLabel">Discount</span><span id="cartDiscount">-$0.00</span></div>
+                            <div id="voucherRow" class="cart-total-row hidden" style="color:#b7791f;font-weight:600"><span>⭐ <span id="voucherLabel">Points voucher</span></span><span id="cartVoucher">-$0.00</span></div>
                             <div class="cart-total-row"><span data-translate="shipping">Shipping</span><span id="cartShipping">$0.00</span></div>
                             <div class="cart-total-row" style="font-size:1.1rem;font-weight:700;border-top:2px solid var(--gray-light);padding-top:0.5rem;margin-top:0.25rem"><span data-translate="total">Total</span><span id="cartTotal">$0.00</span></div>
                         </div>
@@ -732,6 +733,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                         </div>
                         <div class="form-group"><input type="text" id="customerName" class="form-control" data-translate="fullName" placeholder="Full Name *"></div>
                         <div class="form-group"><input type="tel" id="customerPhone" class="form-control" data-translate="phoneNumber" placeholder="Phone Number *"></div>
+                        <div id="gkVoucherBox" class="hidden" style="margin:-0.4rem 0 0.8rem;padding:0.6rem 0.75rem;border-radius:10px;background:#fffbea;border:1px solid #f6e05e;font-size:0.88rem"></div>
                         <div class="form-group"><input type="text" id="customerCity" class="form-control" data-translate="city" placeholder="City / Province"></div>
                         <div class="form-group"><textarea id="customerAddress" class="form-control" rows="2" data-translate="address" placeholder="Full Address *"></textarea></div>
                         <div class="form-group"><textarea id="customerNotes" class="form-control" rows="2" data-translate="orderNotes" placeholder="Order Notes (optional)"></textarea></div>
@@ -3076,7 +3078,14 @@ function sendToTelegram(order, callback) {
             totalDisc += it.discountAmt || 0;
         });
         var sh = STATE.shippingFee || 0;
-        var total = sub - totalDisc + sh;
+        var vAmt = (typeof gkVoucherAmt === 'function') ? gkVoucherAmt(sub - totalDisc) : 0;
+        var total = sub - totalDisc - vAmt + sh;
+        var vRow = document.getElementById('voucherRow');
+        if (vRow) {
+            vRow.classList.toggle('hidden', !(vAmt > 0));
+            var vEl = document.getElementById('cartVoucher'); if (vEl) vEl.textContent = '-$' + vAmt.toFixed(2);
+            var vLb = document.getElementById('voucherLabel'); if (vLb) vLb.textContent = STATE.language === 'kh' ? 'ប័ណ្ណពិន្ទុ' : 'Points voucher';
+        }
 
         var subEl = document.getElementById('cartSubtotal');
         if (subEl) subEl.textContent = '$' + sub.toFixed(2);
@@ -3249,7 +3258,9 @@ function sendToTelegram(order, callback) {
         for (var j = 0; j < savedCart.length; j++) sub += savedCart[j].price * savedCart[j].quantity;
         var sh = STATE.shippingFee || 0;
         var disc = savedCart.reduce(function(a,it){ return a+(it.discountAmt||0); }, 0);
-        var total = sub - disc + sh;
+        var _vAmt = (typeof gkVoucherAmt === 'function') ? gkVoucherAmt(sub - disc, ph) : 0;
+        var _vInfo = _vAmt > 0 ? STATE.loyaltyVoucher : null;
+        var total = sub - disc - _vAmt + sh;
         var discountType = document.getElementById('discountType') ? document.getElementById('discountType').value : 'none';
         var discountValue = parseFloat(document.getElementById('discountValue') ? document.getElementById('discountValue').value : 0) || 0;
         var oid = 'ORD-' + Date.now();
@@ -3264,6 +3275,8 @@ function sendToTelegram(order, callback) {
             discount: disc, discountType: discountType, discountValue: discountValue,
             total: total
         };
+        if (_vInfo) { order.voucherDiscount = _vAmt; order.voucherPoints = _vInfo.points; order.phoneKey = _vInfo.phoneKey; }
+        if (_vInfo && typeof gkVoucherClear === 'function') gkVoucherClear();
         try { if (typeof gkTgAddToOrder === 'function') gkTgAddToOrder(order); } catch (e) { console.warn('Telegram order info skipped:', e); }
 
         // ── Send Telegram notification directly from browser ──
@@ -7543,7 +7556,8 @@ function sendToTelegram(order, callback) {
         _eoState.lines.forEach(function(l){ sub += Number(l.price) * l.quantity; disc += (l._unitDisc || 0) * l.quantity; });
         disc = Math.round(disc * 100) / 100;
         var fee = Math.max(0, Number(document.getElementById('eoFee').value) || 0);
-        return { sub: sub, disc: disc, fee: fee, total: Math.max(0, sub - disc + fee) };
+        var vch = Math.min(Number(_eoState.voucher) || 0, Math.max(0, sub - disc)); // points voucher stays on the order
+        return { sub: sub, disc: disc, fee: fee, total: Math.max(0, sub - disc - vch + fee) };
     }
 
     function _eoTotals() {
@@ -7564,7 +7578,7 @@ function sendToTelegram(order, callback) {
         _eoEnsureModal();
         var kh = _eoKh();
         _eoState = {
-            oid: oid, oldTotal: Number(o.total) || 0,
+            oid: oid, oldTotal: Number(o.total) || 0, voucher: Number(o.voucherDiscount) || 0,
             lines: (o.cart || []).map(function(it){
                 var q = Number(it.quantity) || 1;
                 return Object.assign({}, it, { quantity: q, _unitDisc: (Number(it.discountAmt) || 0) / q }); // keep the per-piece discount when qty changes
@@ -8232,6 +8246,64 @@ function sendToTelegram(order, callback) {
         } catch (e) { return {}; }
     }
     setTimeout(function(){ try { getPointsQrEnabled(); } catch (e) {} }, 4000); // refresh rules after Firebase starts
+
+    // ── Staff checkout: show the customer's points and apply a voucher (one per sale) ──
+    var GK_LOYALTY_API = 'https://asia-southeast2-goat-kids-store.cloudfunctions.net/loyaltyApi';
+    function gkVoucherAmt(afterDisc, phone) {
+        var v = STATE.loyaltyVoucher;
+        if (!v || !_gkPointsQrOn) return 0;
+        var ph = phone != null ? phone : ((document.getElementById('customerPhone') || {}).value || '');
+        if (gkPhoneKey(ph) !== v.phoneKey) return 0;
+        return Math.max(0, Math.min(Number(v.value) || 0, Number(afterDisc) || 0));
+    }
+    function gkVoucherClear() {
+        STATE.loyaltyVoucher = null;
+        var box = document.getElementById('gkVoucherBox'); if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+        try { recalcCartTotals(); } catch (e) {}
+    }
+    function gkVoucherUse(on) {
+        var d = window._gkVoucherLast;
+        STATE.loyaltyVoucher = on && d ? { phoneKey: d.phone, value: d.voucherValue, points: d.voucherPoints } : null;
+        gkVoucherRender(d);
+        try { recalcCartTotals(); } catch (e) {}
+    }
+    function gkVoucherRender(d) {
+        var box = document.getElementById('gkVoucherBox'); if (!box) return;
+        var KH = STATE.language === 'kh';
+        if (!d || !d.enabled) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+        var applied = STATE.loyaltyVoucher && STATE.loyaltyVoucher.phoneKey === d.phone;
+        var h = '<b>⭐ ' + d.points + (KH ? ' ពិន្ទុ' : ' points') + '</b>' + (d.linked ? ' · Telegram ✓' : '');
+        if (d.vouchers > 0) {
+            h += '<div style="margin-top:4px">' + (KH ? 'មានប័ណ្ណ $' + d.voucherValue + ' អាចប្រើបាន' : '$' + d.voucherValue + ' voucher available') + '</div>';
+            h += applied
+                ? '<button type="button" onclick="gkVoucherUse(false)" style="margin-top:6px;padding:6px 12px;border:none;border-radius:8px;background:#e2e8f0;font-weight:700;cursor:pointer">✓ ' + (KH ? 'បានប្រើប័ណ្ណ -$' : 'Voucher applied -$') + d.voucherValue + ' · ' + (KH ? 'ដកចេញ' : 'Remove') + '</button>'
+                : '<button type="button" onclick="gkVoucherUse(true)" style="margin-top:6px;padding:6px 12px;border:none;border-radius:8px;background:#d69e2e;color:#fff;font-weight:700;cursor:pointer">' + (KH ? 'ប្រើប័ណ្ណ -$' : 'Use voucher -$') + d.voucherValue + '</button>';
+        } else {
+            var left = d.voucherPoints - (d.points % d.voucherPoints);
+            h += '<div style="margin-top:4px;color:#718096">' + (KH ? 'ត្រូវការ ' + left + ' ពិន្ទុទៀត សម្រាប់ប័ណ្ណ $' + d.voucherValue : left + ' more points for a $' + d.voucherValue + ' voucher') + '</div>';
+        }
+        box.innerHTML = h; box.classList.remove('hidden');
+    }
+    var _gkVoucherTimer = null, _gkVoucherSeq = 0;
+    async function gkVoucherLookup() {
+        var phEl = document.getElementById('customerPhone');
+        var key = gkPhoneKey(phEl ? phEl.value : '');
+        if (STATE.loyaltyVoucher && STATE.loyaltyVoucher.phoneKey !== key) { STATE.loyaltyVoucher = null; try { recalcCartTotals(); } catch (e) {} }
+        if (!key || !STATE.isAdmin || !isStaffUser() || !_gkPointsQrOn || !auth || !auth.currentUser) { gkVoucherRender(null); return; }
+        var seq = ++_gkVoucherSeq;
+        try {
+            var tok = await auth.currentUser.getIdToken();
+            var r = await fetch(GK_LOYALTY_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'staffLookup', idToken: tok, phone: key }) });
+            var d = await r.json();
+            if (seq !== _gkVoucherSeq) return; // phone changed while waiting
+            window._gkVoucherLast = d && d.ok ? d : null;
+            gkVoucherRender(window._gkVoucherLast);
+        } catch (e) { console.warn('Points lookup failed:', e && e.message); if (seq === _gkVoucherSeq) gkVoucherRender(null); }
+    }
+    document.addEventListener('input', function (e) {
+        if (!e.target || e.target.id !== 'customerPhone') return;
+        clearTimeout(_gkVoucherTimer); _gkVoucherTimer = setTimeout(gkVoucherLookup, 600);
+    });
     async function getPointsQrEnabled() {
         try {
             if (db) {
@@ -8418,10 +8490,12 @@ function sendToTelegram(order, callback) {
             var discCount = (order.cart||[]).filter(function(it){ return (it.discountAmt||0) > 0; }).length;
             html += '<div class="row" style="color:#2f855a"><span class="lbl">' + (KH ? 'បញ្ចុះតម្លៃ (' + discCount + ' មុខ)' : 'Discount (' + discCount + ' item' + (discCount>1?'s':'') + ')') + '</span><span>-$' + (order.discount||0).toFixed(2) + '</span></div>';
         }
+        if (order.voucherDiscount > 0) html += '<div class="row" style="color:#b7791f"><span class="lbl">⭐ ' + L('Points voucher', 'ប័ណ្ណពិន្ទុ') + '</span><span>-$' + Number(order.voucherDiscount).toFixed(2) + '</span></div>';
         html += '<div class="row"><span class="lbl">' + L('Shipping fee', 'ថ្លៃដឹកជញ្ជូន') + '</span><span>$' + (order.shipping||0).toFixed(2) + '</span></div>';
         html += '<hr class="solid">';
         html += '<div class="row tot"><span>' + L('TOTAL', 'សរុប') + '</span><span>$' + (order.total||0).toFixed(2) + '</span></div>';
         html += '<hr class="dash">';
+        if (order.points > 0) html += '<div class="row" style="font-size:8.5pt"><span class="lbl">⭐ ' + L('Points earned', 'ពិន្ទុទទួលបាន') + '</span><span>+' + order.points + '</span></div>';
         if (tgQr) {
             html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:2mm;margin-top:2mm">';
             html += '<div style="flex:1;text-align:left;line-height:1.3">';
@@ -11757,7 +11831,7 @@ function sendToTelegram(order, callback) {
         // Recalculate order total
         order.subtotal = order.cart.reduce(function(a, c){ return a + (c.price * c.quantity); }, 0);
         order.discount = order.cart.reduce(function(a, c){ return a + (c.discountAmt || 0); }, 0);
-        order.total = Math.max(0, order.subtotal - order.discount + (order.shipping || 0));
+        order.total = Math.max(0, order.subtotal - order.discount - Math.min(Number(order.voucherDiscount) || 0, Math.max(0, order.subtotal - order.discount)) + (order.shipping || 0));
 
         order.status = order.cart.length === 0 ? 'refunded' : 'partial_refund';
         order.refundedAt = new Date().toLocaleString();
@@ -17794,9 +17868,7 @@ window.GK_TG = null;
     var API = 'https://asia-southeast2-goat-kids-store.cloudfunctions.net/loyaltyApi';
     var wa = window.Telegram && window.Telegram.WebApp;
     if (!wa || !wa.initData) return;
-    var sp = (wa.initDataUnsafe && wa.initDataUnsafe.start_param) || '';
-    var action = sp.indexOf('r_') === 0 ? 'link' : (sp === 'points' ? 'me' : '');
-    if (!action) return;
+ var sp0 = (wa.initDataUnsafe && wa.initDataUnsafe.start_param) || '';
     var u = (wa.initDataUnsafe && wa.initDataUnsafe.user) || {};
     var KH = u.language_code === 'km';
     var L = function (en, km) { return KH ? km : en; };
@@ -17810,54 +17882,67 @@ window.GK_TG = null;
     ov.appendChild(box);
     function close() { try { ov.remove(); } catch (e) {} }
     function show(html) { box.innerHTML = html; if (!ov.parentNode) document.body.appendChild(ov); }
+    // Floating "My points" button: always there inside Telegram, so customers can find their points again
+    var fab = document.createElement('button');
+    fab.id = 'gkPointsFab';
+    fab.innerHTML = '⭐ ' + L('My points', 'ពិន្ទុខ្ញុំ');
+    fab.style.cssText = 'position:fixed;left:12px;bottom:84px;z-index:9990;border:none;border-radius:22px;padding:10px 14px;background:#d69e2e;color:#fff;font-weight:800;font-size:14px;box-shadow:0 4px 14px rgba(0,0,0,0.25);cursor:pointer';
+    fab.onclick = function () { openPoints('me', ''); };
+    function addFab() { if (!document.getElementById('gkPointsFab')) document.body.appendChild(fab); }
+    if (document.body) addFab(); else document.addEventListener('DOMContentLoaded', addFab);
+
     var btn = function (id, label, bg) { return '<button id="' + id + '" style="width:100%;margin-top:10px;padding:13px;border:none;border-radius:14px;font-size:16px;font-weight:700;background:' + bg + ';color:#fff;cursor:pointer">' + label + '</button>'; };
     function wire() {
         var b = document.getElementById('gkPtsShop'); if (b) b.onclick = close;
     }
 
-    show('<div style="font-size:34px">⭐</div><div style="margin-top:8px;font-weight:600">' + L('Loading your points…', 'កំពុងបើកពិន្ទុរបស់អ្នក…') + '</div>');
+    function openPoints(action, param) {
+        show('<div style="font-size:34px">⭐</div><div style="margin-top:8px;font-weight:600">' + L('Loading your points…', 'កំពុងបើកពិន្ទុរបស់អ្នក…') + '</div>');
 
-    fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData: wa.initData, action: action, param: sp.slice(2) }) })
-    .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'error' }; }); })
-    .then(function (d) {
-        if (!d || !d.ok) {
-            var why = (d && d.error) || 'error';
-            var msg = why === 'used' ? L('This receipt QR was already used by another Telegram account.', 'QR នេះត្រូវបានប្រើរួចហើយ ដោយគណនី Telegram ផ្សេង។')
-                : why === 'not_linked' ? L('Scan the QR on your Goat Kids receipt to see your points.', 'សូមស្កេន QR លើវិក្កយបត្រ Goat Kids ដើម្បីមើលពិន្ទុរបស់អ្នក។')
-                : why === 'bad_code' ? L('Sorry, this receipt QR isn\'t valid. Please ask our staff.', 'សូមអភ័យទោស QR នេះមិនត្រឹមត្រូវទេ។ សូមសួរបុគ្គលិក។')
-                : L('Sorry, something went wrong. Please try again later.', 'សូមអភ័យទោស មានបញ្ហាបន្តិច។ សូមព្យាយាមម្តងទៀត។');
-            show('<div style="font-size:34px">🙏</div><div style="margin-top:8px;line-height:1.5">' + msg + '</div>' + btn('gkPtsShop', L('Go to shop', 'ទៅកាន់ហាង'), '#4a90d9'));
-            wire(); return;
-        }
-        var name = d.name ? ' ' + esc(d.name) : '';
-        var html = '<div style="font-size:15px;color:#718096">GOAT KIDS</div>' +
-            '<div style="font-size:20px;font-weight:800;margin-top:4px">' + L('Hello', 'សួស្តី') + name + ' 👋</div>' +
-            '<div style="font-size:13px;color:#718096;margin-top:2px">📱 ' + esc(d.phone) + '</div>';
-        if (!d.enabled) {
-            html += '<div style="margin:16px 0 4px;line-height:1.5">' + L('Your Telegram is linked to Goat Kids. Thank you for shopping with us! 💛', 'Telegram របស់អ្នកបានភ្ជាប់ជាមួយ Goat Kids។ សូមអរគុណដែលបានទិញទំនិញជាមួយយើង! 💛') + '</div>';
-        } else {
-            var vp = Number(d.voucherPoints) || 100, pts = Number(d.points) || 0;
-            var vouchers = Math.floor(pts / vp), left = vp - (pts % vp), pct = Math.round((pts % vp) / vp * 100);
-            if (action === 'link' && d.earnedNow > 0)
-                html += '<div style="margin-top:14px;display:inline-block;background:#c6f6d5;color:#276749;border-radius:20px;padding:5px 14px;font-weight:700">+' + d.earnedNow + ' ' + L('points from this receipt', 'ពិន្ទុពីវិក្កយបត្រនេះ') + '</div>';
-            html += '<div style="margin-top:14px;font-size:13px;color:#718096">' + L('Your points', 'ពិន្ទុរបស់អ្នក') + '</div>' +
-                '<div style="font-size:46px;font-weight:900;color:#d69e2e;line-height:1.1">' + pts + '</div>' +
-                '<div style="background:#edf2f7;border-radius:10px;height:10px;margin:12px 0 6px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:#d69e2e"></div></div>' +
-                '<div style="font-size:13px;line-height:1.5">' + L(left + ' more points for a $' + d.voucherValue + ' voucher', 'ត្រូវការ ' + left + ' ពិន្ទុទៀត ដើម្បីទទួលប័ណ្ណ $' + d.voucherValue) + '</div>';
-            if (vouchers > 0)
-                html += '<div style="margin-top:10px;background:#fefcbf;border-radius:12px;padding:10px;font-weight:700">🎁 ' + L('You have enough for ' + vouchers + ' voucher' + (vouchers > 1 ? 's' : '') + ' ($' + (vouchers * d.voucherValue) + ')', 'អ្នកមានពិន្ទុគ្រប់សម្រាប់ប័ណ្ណ ' + vouchers + ' ($' + (vouchers * d.voucherValue) + ')') + '</div>';
-            html += '<div style="font-size:12px;color:#718096;margin-top:10px">' + L('Earn points on every purchase with your phone number.', 'ទទួលពិន្ទុរាល់ការទិញ ដោយប្រើលេខទូរស័ព្ទរបស់អ្នក។') + '</div>';
-        }
-        html += btn('gkPtsShop', L('🛍 Shop now', '🛍 ទិញទំនិញឥឡូវនេះ'), '#d69e2e');
-        show(html); wire();
-        // let the bot send points updates & offers later (Telegram asks the customer once)
-        try { if (action === 'link' && wa.requestWriteAccess && wa.isVersionAtLeast && wa.isVersionAtLeast('6.9')) wa.requestWriteAccess(function () {}); } catch (e) {}
-    })
-    .catch(function () {
-        show('<div style="font-size:34px">📶</div><div style="margin-top:8px">' + L('No connection. Please try again.', 'គ្មានអ៊ីនធឺណិត។ សូមព្យាយាមម្តងទៀត។') + '</div>' + btn('gkPtsShop', 'OK', '#4a90d9'));
-        wire();
-    });
+        fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ initData: wa.initData, action: action, param: param }) })
+        .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'error' }; }); })
+        .then(function (d) {
+            if (!d || !d.ok) {
+                var why = (d && d.error) || 'error';
+                var msg = why === 'used' ? L('This receipt QR was already used by another Telegram account.', 'QR នេះត្រូវបានប្រើរួចហើយ ដោយគណនី Telegram ផ្សេង។')
+                    : why === 'not_linked' ? L('Scan the QR on your Goat Kids receipt to see your points.', 'សូមស្កេន QR លើវិក្កយបត្រ Goat Kids ដើម្បីមើលពិន្ទុរបស់អ្នក។')
+                    : why === 'bad_code' ? L('Sorry, this receipt QR isn\'t valid. Please ask our staff.', 'សូមអភ័យទោស QR នេះមិនត្រឹមត្រូវទេ។ សូមសួរបុគ្គលិក។')
+                    : L('Sorry, something went wrong. Please try again later.', 'សូមអភ័យទោស មានបញ្ហាបន្តិច។ សូមព្យាយាមម្តងទៀត។');
+                show('<div style="font-size:34px">🙏</div><div style="margin-top:8px;line-height:1.5">' + msg + '</div>' + btn('gkPtsShop', L('Go to shop', 'ទៅកាន់ហាង'), '#4a90d9'));
+                wire(); return;
+            }
+            var name = d.name ? ' ' + esc(d.name) : '';
+            var html = '<div style="font-size:15px;color:#718096">GOAT KIDS</div>' +
+                '<div style="font-size:20px;font-weight:800;margin-top:4px">' + L('Hello', 'សួស្តី') + name + ' 👋</div>' +
+                '<div style="font-size:13px;color:#718096;margin-top:2px">📱 ' + esc(d.phone) + '</div>';
+            if (!d.enabled) {
+                html += '<div style="margin:16px 0 4px;line-height:1.5">' + L('Your Telegram is linked to Goat Kids. Thank you for shopping with us! 💛', 'Telegram របស់អ្នកបានភ្ជាប់ជាមួយ Goat Kids។ សូមអរគុណដែលបានទិញទំនិញជាមួយយើង! 💛') + '</div>';
+            } else {
+                var vp = Number(d.voucherPoints) || 100, pts = Number(d.points) || 0;
+                var vouchers = Math.floor(pts / vp), left = vp - (pts % vp), pct = Math.round((pts % vp) / vp * 100);
+                if (action === 'link' && d.earnedNow > 0)
+                    html += '<div style="margin-top:14px;display:inline-block;background:#c6f6d5;color:#276749;border-radius:20px;padding:5px 14px;font-weight:700">+' + d.earnedNow + ' ' + L('points from this receipt', 'ពិន្ទុពីវិក្កយបត្រនេះ') + '</div>';
+                html += '<div style="margin-top:14px;font-size:13px;color:#718096">' + L('Your points', 'ពិន្ទុរបស់អ្នក') + '</div>' +
+                    '<div style="font-size:46px;font-weight:900;color:#d69e2e;line-height:1.1">' + pts + '</div>' +
+                    '<div style="background:#edf2f7;border-radius:10px;height:10px;margin:12px 0 6px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:#d69e2e"></div></div>' +
+                    '<div style="font-size:13px;line-height:1.5">' + L(left + ' more points for a $' + d.voucherValue + ' voucher', 'ត្រូវការ ' + left + ' ពិន្ទុទៀត ដើម្បីទទួលប័ណ្ណ $' + d.voucherValue) + '</div>';
+                if (vouchers > 0)
+                    html += '<div style="margin-top:10px;background:#fefcbf;border-radius:12px;padding:10px;font-weight:700">🎁 ' + L('You have enough for ' + vouchers + ' voucher' + (vouchers > 1 ? 's' : '') + ' ($' + (vouchers * d.voucherValue) + ')', 'អ្នកមានពិន្ទុគ្រប់សម្រាប់ប័ណ្ណ ' + vouchers + ' ($' + (vouchers * d.voucherValue) + ')') + '</div>';
+                html += '<div style="font-size:12px;color:#718096;margin-top:10px">' + L('Earn points on every purchase with your phone number.', 'ទទួលពិន្ទុរាល់ការទិញ ដោយប្រើលេខទូរស័ព្ទរបស់អ្នក។') + '</div>';
+            }
+            html += btn('gkPtsShop', L('🛍 Shop now', '🛍 ទិញទំនិញឥឡូវនេះ'), '#d69e2e');
+            show(html); wire();
+            // let the bot send points updates & offers later (Telegram asks the customer once)
+            try { if (action === 'link' && wa.requestWriteAccess && wa.isVersionAtLeast && wa.isVersionAtLeast('6.9')) wa.requestWriteAccess(function () {}); } catch (e) {}
+        })
+        .catch(function () {
+            show('<div style="font-size:34px">📶</div><div style="margin-top:8px">' + L('No connection. Please try again.', 'គ្មានអ៊ីនធឺណិត។ សូមព្យាយាមម្តងទៀត។') + '</div>' + btn('gkPtsShop', 'OK', '#4a90d9'));
+            wire();
+        });
+    }
+    if (sp0.indexOf('r_') === 0) openPoints('link', sp0.slice(2));
+    else if (sp0 === 'points') openPoints('me', '');
 })();
 </script>
 
