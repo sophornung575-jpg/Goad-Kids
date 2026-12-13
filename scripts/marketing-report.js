@@ -24,8 +24,9 @@ const GRAPH = 'https://graph.facebook.com/' + (process.env.GRAPH_VERSION || 'v23
 const GEM = 'https://generativelanguage.googleapis.com/v1beta/';
 const META_TOKEN = process.env.META_TOKEN || '';
 const GKEY = process.env.GEMINI_API_KEY || '';
-const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
-const TG_CHAT = process.env.TELEGRAM_REPORT_CHAT_ID || '';
+const TG_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || '').trim().replace(/^AI_TELEGRAM_BOT_TOKEN=/, '').replace(/^["']|["']$/g, '');
+const TG_CHAT = String(process.env.TELEGRAM_REPORT_CHAT_ID || '').trim().replace(/^Id:\s*/i, '');
+const tgErrors = [];
 const DRY = process.env.REPORT_DRY === '1';
 const WANT_IMAGES = process.env.REPORT_IMAGES !== '0';
 const PAGES = [{ id: '510441822722202', name: 'Goat Kids' }, { id: '1178775641976170', name: 'Goat Kids 271' }];
@@ -155,14 +156,17 @@ async function tg(method, body, file) {
     opts = { method: 'POST', body: fd };
   } else opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, opts); const j = await r.json().catch(() => ({}));
-  if (!j.ok) console.warn(`  Telegram ${method}: ${j.description || r.status}`);
+  if (!j.ok) { console.warn(`  Telegram ${method} FAILED: ${j.description || r.status}`); tgErrors.push(`${method}: ${j.description || r.status}`); }
   return j;
 }
 async function sendLong(html) {
   const parts = []; let cur = '';
   html.split('\n').forEach((line) => { if ((cur + '\n' + line).length > 3900) { parts.push(cur); cur = line; } else cur = cur ? cur + '\n' + line : line; });
   if (cur) parts.push(cur);
-  for (const p of parts) await tg('sendMessage', { chat_id: TG_CHAT, text: p, parse_mode: 'HTML', disable_web_page_preview: true });
+  for (const p of parts) {
+    const j = await tg('sendMessage', { chat_id: TG_CHAT, text: p, parse_mode: 'HTML', disable_web_page_preview: true });
+    if (!j.ok && /parse|entit/i.test(j.description || '')) { tgErrors.pop(); await tg('sendMessage', { chat_id: TG_CHAT, text: p.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') }); }
+  }
 }
 
 // ---------- main ----------
@@ -272,11 +276,17 @@ Give at most 5 reorder, 3 postMore, 3 stop, 3 bestStyles.`;
     posts.length && !posts.some((p) => p.tags) ? `\n⚠️ Could not read the post photos${tagErr ? ': ' + esc(tagErr) : ''}.` : '',
     WANT_IMAGES && !images.length && imgNote ? `\n🖼 Example photos skipped: ${esc(imgNote).slice(0, 200)}` : '',
   ].filter(Boolean).join('\n');
+  if (!DRY) {
+    const me = await tg('getMe', {});
+    console.log(me.ok ? `Telegram bot: @${me.result.username} → sending to chat ${TG_CHAT}` : 'Telegram bot token is not working.');
+  }
   await sendLong(html);
   for (const im of images) {
     await tg('sendPhoto', { chat_id: TG_CHAT, caption: `🖼 Example idea: ${im.idea.idea} (${im.idea.format}, ${im.idea.setting}, ${im.idea.model}). Made by Gemini, only to show the idea.`.slice(0, 1024) }, im);
   }
   await db.collection('marketing_settings').doc('weeklyReports').set({ reports: { [today]: {
     week: `${weekStart} → ${addDays(today, -1)}`, posts: posts.length, report: rep, images: images.length, createdAt: Date.now() } } }, { merge: true });
+  if (tgErrors.length) throw new Error('Report was made and saved, but Telegram did not deliver it: ' + tgErrors[0] +
+    (/chat not found|initiate|blocked|forbidden/i.test(tgErrors[0]) ? ' → Check TELEGRAM_REPORT_CHAT_ID (your Id from @userinfobot) and press Start in the bot.' : /unauthorized|not found/i.test(tgErrors[0]) ? ' → Check TELEGRAM_BOT_TOKEN.' : ''));
   console.log(`Done: report sent${DRY ? ' (dry run)' : ''}, ${images.length} example photo(s).`);
 })().catch((e) => { console.error('FAILED: ' + (e.message || e)); process.exit(1); });
