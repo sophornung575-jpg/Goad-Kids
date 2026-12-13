@@ -1,0 +1,32 @@
+name: Weekly marketing report
+
+on:
+  schedule:
+    - cron: '13 1 * * 1'     # every Monday 08:13 Phnom Penh time (01:13 UTC); GitHub may start it a few minutes late
+  workflow_dispatch:         # "Run workflow" button on the Actions page, to test it any time
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install firebase-admin
+        run: npm install --no-save firebase-admin@13
+
+      - name: Make the report and send it to the owner's Telegram
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          META_TOKEN: ${{ secrets.META_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REPORT_CHAT_ID: ${{ secrets.TELEGRAM_REPORT_CHAT_ID }}
+        run: node scripts/marketing-report.js
