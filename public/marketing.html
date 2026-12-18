@@ -53,6 +53,7 @@ details.blk summary span{color:var(--mut);font-weight:400;font-size:12px}
 .tk.done .tn{text-decoration:line-through;color:var(--mut)}.tk .tn{flex:1}.tk small{color:var(--mut);font-size:11px;white-space:nowrap}
 .addt{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--bd)}.addt input{flex:1}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:12px;z-index:50}.modal[hidden]{display:none}
+.pres{white-space:nowrap}.pbest{display:block;font-size:12px;font-weight:700;color:#b8860b}.pai{display:block;margin-top:4px;font-size:12px;padding:3px 8px}
 .mbox{background:var(--card);border-radius:10px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:16px}
 textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px;width:100%}
 .row{padding:10px 12px;border-top:1px solid var(--bd)}.rh{display:flex;gap:8px;align-items:center;margin-bottom:6px}.rh .ok{color:#2f7d62;font-size:12px;flex:1}.rh .todo{color:var(--mut);font-size:12px;flex:1}
@@ -329,6 +330,7 @@ function uid(){return 'r'+Date.now().toString(36)+Math.floor(Math.random()*1e4).
 
 /* ---------- SETTINGS: Firebase products + Gemini ---------- */
 var CKEY='goatMktCfg',PRKEY='goatMktProducts',TGKEY='goatMktTargets',PKEY='goatDailyPosts',UKEY='goatTaskUser';
+var OPS_URL='https://goatkids-ops.sophornung575.workers.dev';
 var cfg=ld(CKEY,{fb:'',key:'',model:'gemini-3.8-flash',store:'GOAT-1979',email:''});
 if(cfg.model==='gemini-2.5-flash'||cfg.model==='gemini-2.0-flash'){cfg.model='gemini-3.8-flash';sv(CKEY,cfg)}
 var DEFAULT_FB='{"apiKey":"AIzaSyDBQyX-LC9dIzE-B-79kXBmr42KbWEoQSU","authDomain":"goat-kids-store.firebaseapp.com","projectId":"goat-kids-store","storageBucket":"goat-kids-store.firebasestorage.app","messagingSenderId":"372035223463","appId":"1:372035223463:web:a9948932607e81da2a4082"}';
@@ -367,14 +369,16 @@ function openSettings(){
   '<label>Password (not saved)<input id="sPass" type="password" autocomplete="current-password"></label>'+
   '<label>Gemini API key (free tier)<input id="sKey" type="password" autocomplete="off"></label>'+
   '<label>Gemini model<input id="sModel"></label>'+
+  '<label>Ops bot address (for 📤 Send to the operations group)<input id="sOpsUrl" placeholder="https://goatkids-ops.sophornung575.workers.dev"></label>'+
+  '<label>Ops bot password (SETUP_KEY)<input id="sOpsKey" type="password" autocomplete="off"></label>'+
   '<label>Facebook page token (for live results; kept only until you close this tab)<input id="sTok" type="password" autocomplete="off"></label></div>'+
   '<p id="sStatus" style="color:var(--mut);font-size:12px;min-height:16px"></p>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="pri" id="sSave">Save & sign in</button><button id="sReload">Reload products</button><button id="sOut">Sign out</button><button id="sClose" style="margin-left:auto">Close</button></div>'+
   '<p style="color:var(--mut);font-size:12px">Products loaded: '+products.length+'. The key and config are saved only in this browser.</p></div>';
-  try{$('sTok').value=sessionStorage.getItem('goatMktFbToken')||''}catch(e){}$('sFb').value=cfg.fb||'';$('sStore').value=cfg.store||'GOAT-1979';$('sEmail').value=cfg.email||'';$('sKey').value=cfg.key||'';$('sModel').value=cfg.model||'gemini-3.8-flash';setStatus();
+  try{$('sTok').value=sessionStorage.getItem('goatMktFbToken')||''}catch(e){}$('sFb').value=cfg.fb||'';$('sStore').value=cfg.store||'GOAT-1979';$('sEmail').value=cfg.email||'';$('sKey').value=cfg.key||'';$('sModel').value=cfg.model||'gemini-3.8-flash';$('sOpsUrl').value=cfg.opsUrl||OPS_URL;$('sOpsKey').value=cfg.opsKey||'';setStatus();
   $('sClose').onclick=function(){m.hidden=true;renderTasks()};
   $('sSave').onclick=async function(){
-    cfg={fb:$('sFb').value.trim(),store:$('sStore').value.trim()||'GOAT-1979',email:$('sEmail').value.trim(),key:$('sKey').value.trim(),model:$('sModel').value.trim()||'gemini-3.8-flash'};sv(CKEY,cfg);
+    cfg={fb:$('sFb').value.trim(),store:$('sStore').value.trim()||'GOAT-1979',email:$('sEmail').value.trim(),key:$('sKey').value.trim(),model:$('sModel').value.trim()||'gemini-3.8-flash',opsUrl:$('sOpsUrl').value.trim().replace(/\/+$/,'')||OPS_URL,opsKey:$('sOpsKey').value.trim()};sv(CKEY,cfg);
     try{var tkv=$('sTok').value.trim();if(tkv)sessionStorage.setItem('goatMktFbToken',tkv);else sessionStorage.removeItem('goatMktFbToken')}catch(e){}
     var pw=$('sPass').value;if(!cfg.fb){setStatus('Saved (no Firebase config yet).');return}
     try{setStatus('Connecting…');await initFb();if(cfg.email&&pw){await auth.signInWithEmailAndPassword(cfg.email,pw)}else if(auth.currentUser){await fetchProducts()}else setStatus('Saved. Enter email and password to sign in.')}
@@ -437,7 +441,12 @@ function postBreakdown0(){
   var uns=unsavedIn(dl),unsH=uns?'<div class="pnote" style="color:#b0524f">'+uns+' '+L('post(s) were picked but never saved, so they have no results. Open Daily Tasks, pick the product, then press Save.')+'</div>':'';
   if(!list.length&&!typedL.length){el.innerHTML='<div class="empty">'+L('No saved post links in this range yet.')+'</div>'+unsH;return}
   var T={views:0,eng:0,spend:0,adReach:0};
-  var rows=list.map(function(x){var r=x.r,st=pstat[x.key]||{},h=hist[x.key]||{},P=r.products||[],img=P[0]&&P[0].img,more=P.length>1?P.slice(1,4).filter(function(p){return p.img}).map(function(p){return '<img src="'+esc(p.img)+'" alt="" loading="lazy" style="width:28px;height:28px">'}).join(''):'';
+  /* Result score = (views + 5 × reactions) ÷ ad spend (posts with no spend count as $1). Highest = best post. */
+  var SC=list.map(function(x){var st=pstat[x.key]||{};if(st.status!=='ok')return null;var vw=+(st.views!=null?st.views:st.reach)||0,eg=(+st.reactions||0)+(+st.comments||0)+(+st.shares||0),sp=+st.adSpend||0;return Math.round((vw+5*eg)/Math.max(1,sp))});
+  var bestI=-1;SC.forEach(function(v,i){if(v!=null&&(bestI<0||v>SC[bestI]))bestI=i});
+  BESTLIST=list.map(function(x,i){var st=pstat[x.key]||{};return{x:x,score:SC[i],views:+(st.views!=null?st.views:st.reach)||0,eng:(+st.reactions||0)+(+st.comments||0)+(+st.shares||0),spend:+st.adSpend||0,from:from,to:dl[dl.length-1]}});
+  var rIdx=-1;
+  var rows=list.map(function(x){rIdx++;var myI=rIdx,isBest=myI===bestI;var r=x.r,st=pstat[x.key]||{},h=hist[x.key]||{},P=r.products||[],img=P[0]&&P[0].img,more=P.length>1?P.slice(1,4).filter(function(p){return p.img}).map(function(p){return '<img src="'+esc(p.img)+'" alt="" loading="lazy" style="width:28px;height:28px">'}).join(''):'';
     var name=P.map(function(p){return p.name}).join(', ')||r.title||'(no name)';
     var hd=Object.keys(h).sort(),cum=dl.map(function(d){var k=hd.filter(function(z){return z<=d}).pop();return k?h[k][useM]:null});
     var gains=[],prev=null;dl.forEach(function(d,i){var v=h[d]?h[d][useM]:null;if(v!=null){gains.push([d,prev==null?v:v-prev]);prev=v}else if(cum[i]!=null)prev=cum[i]});
@@ -450,14 +459,16 @@ function postBreakdown0(){
     return '<tr><td data-h="'+L('Post')+'"><div class="ppost">'+(img?'<img src="'+esc(img)+'" alt="" loading="lazy">':'<div class="noimg"></div>')+'<div><span class="tag" style="background:'+(TASKS.filter(function(t){return t.id===x.type})[0].c)+'">'+L(x.type==='photo'?'Photo':x.type==='live'?'Live':'Video')+'</span> '+esc(name)+
       '<small>'+dateStr(x.day)+' · '+esc(r.by||'')+' · <a href="'+esc(r.link)+'" target="_blank" rel="noopener">'+L('Open')+'</a></small>'+
       (more?'<div style="display:flex;gap:3px;margin-top:3px">'+more+'</div>':'')+(P.length>1?'<small>'+P.length+' '+L('items in this post')+'</small>':'')+(ok?'<small>'+fmt(vw)+' '+L('views')+' · '+fmt(eg)+' '+L('reactions')+'</small>':'')+'</div></div></td>'+
-      '<td data-h="'+L('Trend')+'" class="ptrend">'+trend+'</td><td data-h="'+L('Per day')+'"><div class="pday">'+per+'</div></td><td data-h="'+L('Spend')+'">'+spH+'</td></tr>'});
+      '<td data-h="'+L('Trend')+'" class="ptrend">'+trend+'</td><td data-h="'+L('Per day')+'"><div class="pday">'+per+'</div></td><td data-h="'+L('Spend')+'">'+spH+'</td>'+
+      '<td data-h="'+L('Result')+'" class="pres">'+(SC[myI]==null?'<span class="mut">–</span>':(isBest?'<span class="pbest">🏆 '+L('Best')+'</span>':'')+'<b>'+fmt(SC[myI])+'</b><small class="mut" style="display:block">'+L('score')+'</small><button class="pai" data-improve="'+myI+'">✨ '+L('AI improve')+'</button>')+'</td></tr>'});
   rows=rows.concat(typedL.map(function(x){T.views+=+x.reach||0;T.eng+=+x.eng||0;T.spend+=+x.spend||0;
     return '<tr><td data-h="'+L('Post')+'"><div class="ppost"><div class="noimg"></div><div><span class="tag" style="background:'+COL[x.type]+'">'+LBL[x.type]+'</span> '+esc(x.name||'(no name)')+'<small>'+dateStr(x.date)+' · '+L('typed by hand')+' · <a href="'+esc(x.link)+'" target="_blank" rel="noopener">'+L('Open')+'</a></small></div></div></td>'+
-      '<td data-h="'+L('Trend')+'" class="ptrend"><span class="mut">–</span></td><td data-h="'+L('Per day')+'"><div class="pday"><span>'+x.date.slice(5).replace('-','/')+' '+fmt(x.reach)+'</span></div></td><td data-h="'+L('Spend')+'">'+(x.spend?'<b>$'+x.spend+'</b>':'<span class="mut">–</span>')+'</td></tr>'}));
+      '<td data-h="'+L('Trend')+'" class="ptrend"><span class="mut">–</span></td><td data-h="'+L('Per day')+'"><div class="pday"><span>'+x.date.slice(5).replace('-','/')+' '+fmt(x.reach)+'</span></div></td><td data-h="'+L('Spend')+'">'+(x.spend?'<b>$'+x.spend+'</b>':'<span class="mut">–</span>')+'</td><td data-h="'+L('Result')+'"><span class="mut">–</span></td></tr>'}));
   var acct=0;dl.forEach(function(d){var a=pdaily[d];if(a)acct+=+a.adSpend||0});
-  el.innerHTML='<div style="overflow-x:auto"><table class="ptab"><thead><tr><th>'+L('Post')+'</th><th>'+L('Trend')+' <small>('+L(mLbl)+')</small></th><th>'+L('Per day')+' <small>('+L('gain each day')+')</small></th><th>'+L('Spend')+'</th></tr></thead><tbody>'+rows.join('')+'</tbody>'+
-    '<tfoot><tr><td>'+L('Total')+' · '+(list.length+typedL.length)+' '+L('posts')+'</td><td colspan="2">'+fmt(T.views)+' '+L('views')+' · '+fmt(T.eng)+' '+L('reactions')+'</td><td>$'+(Math.round(T.spend*100)/100)+'</td></tr></tfoot></table></div>'+
-    '<div class="pnote">'+L('Whole ad account spend in this range')+': <b>$'+(Math.round(acct*100)/100)+'</b>'+(acct>T.spend+0.01?' · $'+(Math.round((acct-T.spend)*100)/100)+' '+L('is from ads not linked to a saved post'):'')+'</div>'+unsH}
+  el.innerHTML='<div style="overflow-x:auto"><table class="ptab"><thead><tr><th>'+L('Post')+'</th><th>'+L('Trend')+' <small>('+L(mLbl)+')</small></th><th>'+L('Per day')+' <small>('+L('gain each day')+')</small></th><th>'+L('Spend')+'</th><th>'+L('Result')+' <small>('+L('best = most views per $')+')</small></th></tr></thead><tbody>'+rows.join('')+'</tbody>'+
+    '<tfoot><tr><td>'+L('Total')+' · '+(list.length+typedL.length)+' '+L('posts')+'</td><td colspan="2">'+fmt(T.views)+' '+L('views')+' · '+fmt(T.eng)+' '+L('reactions')+'</td><td>$'+(Math.round(T.spend*100)/100)+'</td><td></td></tr></tfoot></table></div>'+
+    '<div class="pnote">'+L('Whole ad account spend in this range')+': <b>$'+(Math.round(acct*100)/100)+'</b>'+(acct>T.spend+0.01?' · $'+(Math.round((acct-T.spend)*100)/100)+' '+L('is from ads not linked to a saved post'):'')+'</div>'+unsH;
+  el.querySelectorAll('[data-improve]').forEach(function(b){b.onclick=function(){openImprove(+b.getAttribute('data-improve'))}})}
 function miniLine(vals,c){var w=150,h=40,pts=[],n=vals.length,mx=Math.max.apply(null,vals.map(function(v){return v||0}))||1;
   vals.forEach(function(v,i){if(v!=null)pts.push([4+(w-8)*(n>1?i/(n-1):.5),h-5-(h-10)*v/mx,v])});
   var s='<svg viewBox="0 0 '+w+' '+h+'"><line x1="4" x2="'+(w-4)+'" y1="'+(h-5)+'" y2="'+(h-5)+'" stroke="var(--bd)"/>';
@@ -656,6 +667,35 @@ function openPicker(t,rid){
       m.hidden=true;m.innerHTML='';saveLink(t,rid);renderTasks()}})}
   draw()}
 
+/* ---------- ✨ AI improve the best post + 📤 send to the operations group ---------- */
+var BESTLIST=[];
+function improvePrompt(b){var r=b.x.r,o={occ:r.occ||'both',concept:'Make a NEW and BETTER video in the same style as this post, which got the best result.'};
+  return 'This Goat Kids Facebook '+(b.x.type==='photo'?'photo post':b.x.type==='live'?'live video':'video')+' got the BEST result in the last days: '+b.views+' views, '+b.eng+' reactions/comments/shares, ad spend $'+(Math.round(b.spend*100)/100)+'.'+(r.script?'\nIts script was:\n'+r.script+'\n':'')+
+  '\nFirst write "WHY IT WORKED:" with 2 short lines in Khmer (no English). Then write the new script.\n\n'+buildPrompt('video',r,o)}
+function opsText(b,script){var r=b.x.r,P=r.products||[],name=P.map(function(p){return p.name}).join(', ')||r.title||'';
+  return '🏆 Post ល្អបំផុត ('+dateStr(b.from)+' – '+dateStr(b.to)+')\n'+name+'\n👁 '+fmt(b.views)+' · ❤️ '+fmt(b.eng)+' · $'+(Math.round(b.spend*100)/100)+'\n'+r.link+'\n\n✨ Script ថ្មីសម្រាប់ Media:\n'+script}
+function openImprove(i){var b=BESTLIST[i];if(!b)return;var r=b.x.r,P=r.products||[];
+  var m=$('modal');m.hidden=false;
+  m.innerHTML='<div class="mbox"><h2 style="font-size:16px;display:flex;justify-content:space-between;gap:8px"><span>✨ '+L('AI improve')+'</span><button class="x" id="iClose">✕</button></h2>'+
+   '<div class="ths big">'+(P.map(function(p){return thumb(p,'',0,false)}).join('')||'<div class="pth"><div class="noimg"></div><div class="pn"><div>'+esc(r.title||'')+'</div></div></div>')+'</div>'+
+   '<p class="mut" style="font-size:12px;margin:8px 0">👁 '+fmt(b.views)+' '+L('views')+' · ❤️ '+fmt(b.eng)+' '+L('reactions')+' · $'+(Math.round(b.spend*100)/100)+' · '+L('score')+' <b>'+fmt(b.score)+'</b> · <a href="'+esc(r.link)+'" target="_blank" rel="noopener">'+L('Open')+'</a></p>'+
+   '<div style="display:flex;gap:8px;margin-bottom:8px;align-items:center"><button class="pri" id="iGen">'+L('Generate')+'</button><span id="iMsg" style="color:var(--mut);font-size:12px"></span></div>'+
+   '<textarea id="iOut" rows="14" style="width:100%" placeholder="'+L('Gemini writes why it worked and a better script here. You can edit it.')+'"></textarea>'+
+   '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button id="iCopy">'+L('Copy')+'</button><button class="pri" id="iSend">📤 '+L('Send to operations group')+'</button></div></div>';
+  if(r.improved)$('iOut').value=r.improved;
+  function close(){r.improved=$('iOut').value;sv(PKEY,posts);m.hidden=true}
+  $('iClose').onclick=close;
+  $('iGen').onclick=async function(){var g=$('iGen');g.disabled=true;$('iMsg').textContent=L('Gemini is writing…');
+    try{$('iOut').value=await callGemini(improvePrompt(b));r.improved=$('iOut').value;sv(PKEY,posts);$('iMsg').textContent=L('Done. Edit if you like, then send.');g.textContent=L('Regenerate')}
+    catch(e){$('iMsg').textContent=e.message}g.disabled=false};
+  $('iCopy').onclick=function(){var ta=$('iOut');ta.select();try{navigator.clipboard.writeText(ta.value)}catch(e){document.execCommand('copy')}$('iMsg').textContent=L('Copied')};
+  $('iSend').onclick=async function(){var tx=$('iOut').value.trim(),msg=$('iMsg');if(!tx){msg.textContent=L('Press Generate first.');return}
+    if(!cfg.opsKey){msg.textContent=L('Add the Ops bot password in Settings first.');return}
+    $('iSend').disabled=true;msg.textContent=L('Sending…');
+    try{var res=await fetch((cfg.opsUrl||OPS_URL)+'/api/share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:cfg.opsKey,text:opsText(b,tx)})});
+      var j=await res.json().catch(function(){return{}});if(!j.ok)throw new Error(j.error||('Error '+res.status));
+      r.improved=tx;r.sharedAt=Date.now();sv(PKEY,posts);msg.textContent='✅ '+L('Sent to the operations group')}
+    catch(e){msg.textContent=L('Could not send')+': '+e.message}$('iSend').disabled=false}}
 /* ---------- Gemini script pop-up ---------- */
 var OCC={birthday:'birthday gifts and birthday outfits',wedding:'wedding / ceremony outfits for kids',both:'birthday and wedding / ceremony outfits'};
 var HOOK={question:'QUESTION hook (open with a question the parent asks herself)',problem:'PROBLEM hook (open with a common problem, e.g. kids outgrow clothes, nothing nice to wear)',price:'PRICE hook (open with the surprising low price)'};
