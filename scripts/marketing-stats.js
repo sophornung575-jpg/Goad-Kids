@@ -1,9 +1,9 @@
 // scripts/marketing-stats.js — runs in GitHub Actions every hour.
 // Reads the post links staff saved in the Marketing tool (marketingDesk/day-YYYY-MM-DD → made[]),
-// finds each post on the two Goat Kids Pages, pulls its results from Meta (views/reach, reactions,
+// finds each post on the three Goat Kids Pages, pulls its results from Meta (views/reach, reactions,
 // comments, shares) and, if the post was boosted, the ad results from the UNG ad account.
 // Writes everything to marketingDesk/postStats, which the Marketing tool shows under each post.
-// Also writes marketingDesk/recentPosts: the last few days of posts/reels on both Pages, so staff can
+// Also writes marketingDesk/recentPosts: the last few days of posts/reels on all three Pages, so staff can
 // pick their post from a list in the Marketing tool instead of pasting a link.
 //
 // Secrets (GitHub → Settings → Secrets and variables → Actions):
@@ -18,7 +18,8 @@ const TOKEN = process.env.META_TOKEN;
 const AD_ACCOUNT = 'act_150298993775632';               // UNG
 const PAGES = [
   { id: '510441822722202', name: 'Goat Kids' },
-  { id: '1178775641976170', name: 'Goat Kids 271' }
+  { id: '1178775641976170', name: 'Goat Kids 271' },
+  { id: '1274330502433015', name: 'Goat Kids. Kids Clothing' }
 ];
 const COL = 'marketingDesk';
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 30);   // posts saved in the last N days keep updating
