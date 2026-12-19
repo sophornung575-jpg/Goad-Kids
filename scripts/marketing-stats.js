@@ -243,9 +243,13 @@ async function adResultsByPost(sinceKey){
   // Ads running right now (delivery status Active).
   let adsNow = null;
   try {
-    const list = await graphAll(AD_ACCOUNT + '/ads', { fields: 'id', effective_status: ['ACTIVE'], limit: '500' });
-    adsNow = { count: list.length, at: Date.now() };
-    console.log(`  Active ads now: ${list.length}`);
+    // Meta still calls an ad ACTIVE after its ad set or campaign has ended, so leave those out,
+    // the same way Ads Manager shows them as "Completed".
+    const list = await graphAll(AD_ACCOUNT + '/ads', { fields: 'id,name,adset{end_time},campaign{stop_time}', effective_status: ['ACTIVE'], limit: '200' });
+    const now = Date.now(), ended = t => t && Date.parse(t) <= now;
+    const live = list.filter(ad => !ended(ad.adset && ad.adset.end_time) && !ended(ad.campaign && ad.campaign.stop_time));
+    adsNow = { count: live.length, names: live.map(ad => ad.name || ad.id).slice(0, 50), at: now };
+    console.log(`  Active ads now: ${live.length} (${list.length - live.length} more have ended): ${adsNow.names.join(' | ')}`);
   } catch (e) { console.warn('  Active ads: ' + e.message); }
   if (adsNow) await db.collection(COL).doc('postStats').set({ adsNow }, { merge: true });
   if (Object.keys(daily).length) await db.collection(COL).doc('postStats').set({ daily }, { merge: true });
