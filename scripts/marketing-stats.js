@@ -1,4 +1,4 @@
-// scripts/marketing-stats.js — runs in GitHub Actions once a day.
+// scripts/marketing-stats.js — runs in GitHub Actions every hour.
 // Reads the post links staff saved in the Marketing tool (marketingDesk/day-YYYY-MM-DD → made[]),
 // finds each post on the two Goat Kids Pages, pulls its results from Meta (views/reach, reactions,
 // comments, shares) and, if the post was boosted, the ad results from the UNG ad account.
@@ -226,14 +226,28 @@ async function adResultsByPost(sinceKey){
 (async () => {
   if (!TOKEN) throw new Error('META_TOKEN secret is missing.');
   const db = initFirebase();
-  // Whole ad account, yesterday (all ads, not only boosted posts) — shown in "Review yesterday's results".
-  const yKey = addDays(dayKeyOf(new Date()), -1), daily = {};
+  // Whole ad account per day (all ads, not only boosted posts): yesterday and today so far.
+  // Messages = chats that the ads started (Meta "messaging conversations started"), read from the ads' actions.
+  const todayKey = dayKeyOf(new Date()), yKey = addDays(todayKey, -1), daily = {};
+  const MSG_ACTIONS = ['onsite_conversion.messaging_conversation_started_7d', 'messaging_conversation_started_7d'];
+  for (const key of [yKey, todayKey]){
+    try {
+      const j = await graph(AD_ACCOUNT + '/insights', { fields: 'spend,reach,impressions,actions', time_range: { since: key, until: key } });
+      const r = (j.data && j.data[0]) || {};
+      const act = (r.actions || []).find(a => MSG_ACTIONS.includes(a.action_type));
+      daily[key] = { adSpend: Math.round((Number(r.spend) || 0) * 100) / 100, adReach: Number(r.reach) || 0, adImpressions: Number(r.impressions) || 0,
+        adMsgs: act ? Number(act.value) || 0 : 0, updatedAt: Date.now() };
+      console.log(`  All ads on ${key}: $${daily[key].adSpend} spend, ${daily[key].adReach} reach, ${daily[key].adMsgs} messages started.`);
+    } catch (e) { console.warn(`  All ads ${key}: ` + e.message); }
+  }
+  // Ads running right now (delivery status Active).
+  let adsNow = null;
   try {
-    const j = await graph(AD_ACCOUNT + '/insights', { fields: 'spend,reach,impressions', time_range: { since: yKey, until: yKey } });
-    const r = (j.data && j.data[0]) || {};
-    daily[yKey] = { adSpend: Math.round((Number(r.spend) || 0) * 100) / 100, adReach: Number(r.reach) || 0, adImpressions: Number(r.impressions) || 0, updatedAt: Date.now() };
-    console.log(`  All ads on ${yKey}: $${daily[yKey].adSpend} spend, ${daily[yKey].adReach} reach.`);
-  } catch (e) { console.warn('  All ads yesterday: ' + e.message); }
+    const list = await graphAll(AD_ACCOUNT + '/ads', { fields: 'id', effective_status: ['ACTIVE'], limit: '500' });
+    adsNow = { count: list.length, at: Date.now() };
+    console.log(`  Active ads now: ${list.length}`);
+  } catch (e) { console.warn('  Active ads: ' + e.message); }
+  if (adsNow) await db.collection(COL).doc('postStats').set({ adsNow }, { merge: true });
   if (Object.keys(daily).length) await db.collection(COL).doc('postStats').set({ daily }, { merge: true });
 
   const posts = await savedPosts(db);
@@ -285,7 +299,7 @@ async function adResultsByPost(sinceKey){
     updatedAt: Date.now(), posts: results, lastRun: { checked: posts.length, found, adsErr }
   }, { merge: true });
   // Daily snapshot per post (same format the Marketing page writes), for the Trend / Per day columns.
-  const todayKey = dayKeyOf(new Date()), hist = {};
+  const hist = {};
   Object.entries(results).forEach(([k, r]) => { if (r.status !== 'ok') return;
     hist[k] = { [todayKey]: [Number(r.views != null ? r.views : r.reach) || 0, Number(r.reach) || 0,
       (Number(r.reactions) || 0) + (Number(r.comments) || 0) + (Number(r.shares) || 0), Math.round((Number(r.adSpend) || 0) * 100) / 100] }; });
