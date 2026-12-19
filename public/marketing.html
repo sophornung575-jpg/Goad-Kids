@@ -246,20 +246,23 @@ function autoRows(){
     out.push({id:'auto-'+r.id,auto:1,date:d,type:t==='photo'?'post':'video',name:(r.products||[]).map(function(p){return p.name}).join(', ')||r.title||'',link:r.link,
       spend:0,reach:+(st.views!=null?st.views:st.reach)||0,eng:(+st.reactions||0)+(+st.comments||0)+(+st.shares||0),msgs:0,orders:0})})})});
   Object.keys(pdaily).forEach(function(d){var a=pdaily[d];if(typedAd[d]||!a||!(+a.adSpend||+a.adReach))return;
-    out.push({id:'auto-ad-'+d,auto:1,date:d,type:'ad',name:'All ads (Facebook)',spend:+a.adSpend||0,reach:+a.adReach||0,eng:0,msgs:0,orders:0})});
+    out.push({id:'auto-ad-'+d,auto:1,date:d,type:'ad',name:'All ads (Facebook)',spend:+a.adSpend||0,reach:+a.adReach||0,eng:0,msgs:+a.adMsgs||0,orders:0})});
   return out}
 function inRange(list){return data.concat(autoRows()).filter(function(x){return list.indexOf(x.date)>-1})}
+function onlineSum(list){return list.reduce(function(t,d){return t+((onlineByDay&&onlineByDay[d])||0)},0)}
 function render(){
   var dl=dayList(days),prev=dayList(days,days),cur=inRange(dl),old=inRange(prev);
+  function tot(rows,k,dd){return k==='orders'&&onlineByDay?onlineSum(dd):sum(rows,k)}
   /* KPIs */
   var K=[['spend','Spend','$'],['reach','Reach / views',''],['msgs','Messages',''],['orders','Orders','']];
-  $('kpis').innerHTML=K.map(function(k){var a=sum(cur,k[0]),b=sum(old,k[0]),ch='';
+  var adsTile='<div class="kpi"><span>'+tr('Active ads')+'</span><b>'+(adsNow?fmt(+adsNow.count||0):'–')+'</b>'+(adsNow&&adsNow.at?'<i>'+tr('as of')+' '+new Date(adsNow.at).toTimeString().slice(0,5)+'</i>':'')+'</div>';
+  $('kpis').innerHTML=K.map(function(k,ki){var a=tot(cur,k[0],dl),b=tot(old,k[0],prev),ch='';
     if(b>0){var p=Math.round((a-b)/b*100);var good=k[0]==='spend'?false:p>=0;ch='<i class="'+(p>=0?'up':'dn')+'">'+(p>=0?'▲':'▼')+Math.abs(p)+'% vs prev</i>'}
-    return '<div class="kpi"><span>'+k[1]+' ('+days+'d)</span><b>'+k[2]+fmt(a)+'</b>'+ch+'</div>'}).join('')+
-    '<div class="kpi"><span>Cost per order</span><b>'+(sum(cur,'orders')?'$'+(sum(cur,'spend')/sum(cur,'orders')).toFixed(2):'–')+'</b></div>';
+    return '<div class="kpi"><span>'+k[1]+' ('+days+'d)</span><b>'+k[2]+fmt(a)+'</b>'+ch+'</div>'+(ki===0?adsTile:'')}).join('')+
+    '<div class="kpi"><span>Cost per order</span><b>'+(tot(cur,'orders',dl)?'$'+(sum(cur,'spend')/tot(cur,'orders',dl)).toFixed(2):'–')+'</b></div>';
   /* trend */
   var m=$('metric').value;
-  lineChart($('cTrend'),dl,dl.map(function(d){return sum(cur.filter(function(x){return x.date===d}),m)}),'#4f6a94');
+  lineChart($('cTrend'),dl,dl.map(function(d){return m==='orders'&&onlineByDay?(onlineByDay[d]||0):sum(cur.filter(function(x){return x.date===d}),m)}),'#4f6a94');
   /* stack */
   $('mName').textContent=METRICS[m];
   stackChart($('cStack'),dl,['ad','post','video'].map(function(t){return{n:LBL[t],c:COL[t],v:dl.map(function(d){return sum(cur.filter(function(x){return x.date===d&&x.type===t}),m)})}}));
@@ -408,7 +411,7 @@ function ensureRows(d){posts[d]=posts[d]||{};TASKS.forEach(function(t){if(!(post
 function getRow(t,rid){return rowsOf(tDay,t).filter(function(r){return r.id===rid})[0]}
 function thumb(p,key,k,removable){return '<div class="pth">'+(p.img?'<img src="'+esc(p.img)+'" alt="" loading="lazy">':'<div class="noimg"></div>')+'<div class="pn"><div>'+esc(p.name)+'</div><small>'+(p.price?'$'+p.price:'')+'</small></div>'+(removable?'<b data-unp="'+key+'|'+k+'" title="Remove">✕</b>':'')+'</div>'}
 /* ---------- 6 a.m. Facebook results (job writes marketingDesk/postStats) ---------- */
-var pstat={},pdaily={},pstatAt=0;
+var pstat={},pdaily={},pstatAt=0,adsNow=null;
 function linkKey(link){var h=0x811c9dc5,x=String(link||'').trim();for(var i=0;i<x.length;i++){h^=x.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return 'p'+h.toString(36)}
 function statHTML(link){
   if(!/^https?:\/\//i.test(link||''))return '';
@@ -474,7 +477,7 @@ function miniLine(vals,c){var w=150,h=40,pts=[],n=vals.length,mx=Math.max.apply(
   var s='<svg viewBox="0 0 '+w+' '+h+'"><line x1="4" x2="'+(w-4)+'" y1="'+(h-5)+'" y2="'+(h-5)+'" stroke="var(--bd)"/>';
   if(pts.length>1)s+='<path d="'+pts.map(function(p,i){return(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)}).join(' ')+'" fill="none" stroke="'+c+'" stroke-width="2"/>';
   pts.forEach(function(p,i){s+='<circle cx="'+p[0]+'" cy="'+p[1]+'" r="'+(i===pts.length-1?3.5:2)+'" fill="'+c+'"><title>'+fmt(p[2])+'</title></circle>'});return s+'</svg>'}
-function onStats(d){pstat=(d.exists&&d.data().posts)||{};pdaily=(d.exists&&d.data().daily)||{};snapshotStats();if($('viewTasks').style.display!=='none'&&!typing())renderTasks();render()}
+function onStats(d){pstat=(d.exists&&d.data().posts)||{};pdaily=(d.exists&&d.data().daily)||{};adsNow=(d.exists&&d.data().adsNow)||null;snapshotStats();if($('viewTasks').style.display!=='none'&&!typing())renderTasks();render()}
 function pushMade(day,t,r){
   if(!fdb||!auth||!auth.currentUser||!r||!r.link)return;
   var ref=fdb.collection('marketingDesk').doc('day-'+day);
@@ -783,8 +786,12 @@ function mmdd(v){v=String(v||'').trim();return /^\d\d-\d\d$/.test(v)?v:''}
 function inSeason(f,t){f=mmdd(f);t=mmdd(t);if(!f||!t)return false;var n=new Date(),c=('0'+(n.getMonth()+1)).slice(-2)+'-'+('0'+n.getDate()).slice(-2);return f<=t?(c>=f&&c<=t):(c>=f||c<=t)}
 function oDate(o){return toMs(o.createdAt||o.date||o.created||o.orderDate||o.timestamp||o.time)}
 function pkey(x){var id=x.id!=null&&x.id!==''?String(x.id):'';return id?'i:'+id:'n:'+String(x.name||'').trim().toLowerCase()}
+var onlineByDay=null;
+/* Online orders = store-app orders delivered to Phnom Penh or Province (not shop pickup), confirmed only. */
+function isOnlineOrder(o){var sm=String(o.shippingMethod||'Pickup').toLowerCase();if(sm.indexOf('phnom')<0&&sm.indexOf('province')<0)return false;
+  var st=String(o.status||'').toLowerCase();return !!st&&!/pending|reject|refund|cancel/.test(st)}
 async function loadSugData(){
-  if(!fdb||!auth||!auth.currentUser)return;var since=Date.now()-30*864e5,since7=Date.now()-7*864e5,map={},errs=[],orders=0,okStores=[];
+  if(!fdb||!auth||!auth.currentUser)return;var obd={},since60=Date.now()-60*864e5,since=Date.now()-30*864e5,since7=Date.now()-7*864e5,map={},errs=[],orders=0,okStores=[];
   for(var s=0;s<SUG_STORES.length;s++){var sid=SUG_STORES[s][0],nm=SUG_STORES[s][1],ref=fdb.collection('stores').doc(sid),byDoc={};
     try{var ps=await ref.collection('products').get();ps.forEach(function(d){var x=d.data();if(x.active===false)return;
       var sz=x.sizes||[],stock=sz.length?sz.reduce(function(t,z){return t+(+z.qty||0)},0):(+x.stock||0),k=pkey(x),o=map[k];
@@ -797,19 +804,22 @@ async function loadSugData(){
       byDoc[sid+'/'+d.id]=o;
       sz.forEach(function(z){if(+z.qty>0&&o.sizes.indexOf(z.name)<0)o.sizes.push(z.name)})});okStores.push(nm)}
     catch(e){errs.push(nm+' products: '+(e.message||e));continue}
-    var seenO={};function addOrder(o){if(!o||seenO[o.orderId])return;var t=+o.timestamp||oDate(o);if(!t||t<since)return;if(/rejected|refunded|cancel/i.test(o.status||''))return;
+    var seenO={};function addOrder(o){if(!o||seenO[o.orderId])return;var t=+o.timestamp||oDate(o);if(!t||t<since60)return;
+      if(isOnlineOrder(o)){seenO[o.orderId||Math.random()]=1;var dk=iso(new Date(t));obd[dk]=(obd[dk]||0)+1}
+      if(t<since)return;if(/rejected|refunded|cancel/i.test(o.status||''))return;
       seenO[o.orderId||Math.random()]=1;orders++;
       (o.cart||o.items||[]).forEach(function(it){var q=+(it.quantity||it.qty||1)||1,id=String(it.productId||''),
         p=byDoc[sid+'/'+id]||map['i:'+id]||map['n:'+String(it.name||'').trim().toLowerCase()];if(p){p.sold+=q;if(t>=since7)p.sold7=(p.sold7||0)+q}})}
-    try{var os;try{os=await ref.collection('orders').where('timestamp','>=',since).get()}catch(e1){os=await ref.collection('orders').get()}os.forEach(function(d){addOrder(d.data())})}
+    try{var os;try{os=await ref.collection('orders').where('timestamp','>=',since60).get()}catch(e1){os=await ref.collection('orders').get()}os.forEach(function(d){addOrder(d.data())})}
     catch(e){errs.push(nm+' orders: '+(e.message||e))}
-    try{var ar;try{ar=await fdb.collection('archivedOrders').where('storeId','==',sid).where('timestamp','>=',since).get()}catch(e2){ar=await fdb.collection('archivedOrders').where('storeId','==',sid).get()}ar.forEach(function(d){addOrder(d.data())})}
+    try{var ar;try{ar=await fdb.collection('archivedOrders').where('storeId','==',sid).where('timestamp','>=',since60).get()}catch(e2){ar=await fdb.collection('archivedOrders').where('storeId','==',sid).get()}ar.forEach(function(d){addOrder(d.data())})}
     catch(e){}}
   var arr=Object.keys(map).map(function(k){return map[k]});
   // remember which products hit zero stock, so "Restocked" can find them when they come back
   try{var zd=await fdb.collection('marketing_settings').doc('stockZero').get();zeroSeen=(zd.exists&&zd.data().z)||{}}catch(e){}
   var today=iso(new Date()),zu={},zn=0;arr.forEach(function(p){if(p.stock<=0&&zeroSeen[p.key]!==today){zu[p.key]=today;zeroSeen[p.key]=today;zn++}});
   if(zn)fdb.collection('marketing_settings').doc('stockZero').set({z:zu},{merge:true}).catch(function(){});
+  onlineByDay=obd;try{render()}catch(e){}
   sugP=arr;sv('goatSugProducts',arr.map(function(p){var c=Object.assign({},p);c.img='';return c}));sugInfo={orders:orders,stores:okStores,err:errs.join('; ')};renderSuggest();if($('viewRules').style.display!=='none')renderRules()}
 /* Levels: rank items, Level 1 = top l1%, Level 2 = next l2%, Level 3 = the rest */
 function levelize(list,val){var a=list.slice().sort(function(x,y){return val(y)-val(x)}),n=a.length,c1=Math.max(1,Math.ceil(n*rules.l1/100)),c2=c1+Math.ceil(n*rules.l2/100),out={};
@@ -1119,7 +1129,7 @@ var KM={'Results come tomorrow morning (about 6 a.m.).':'លទ្ធផលន�
 'Goat Kids – Marketing Summary':'Goat Kids – សង្ខេបទីផ្សារ','+ Add result':'+ បន្ថែមលទ្ធផល','Settings':'ការកំណត់','Theme':'ពណ៌ផ្ទៃ',
 'Summary':'សង្ខេប','Daily Tasks':'កិច្ចការប្រចាំថ្ងៃ','Date':'កាលបរិច្ឆេទ','Type':'ប្រភេទ','Ad':'ពាណិជ្ជកម្ម','Post':'ការផុស','Video':'វីដេអូ','Photo':'រូបភាព','Live':'ឡាយវ៍',
 'Name / product':'ឈ្មោះ / ផលិតផល','e.g. Dress 110 promo':'ឧ. ប្រូម៉ូសិនរ៉ូប 110','Post link':'តំណភ្ជាប់ការផុស','Spend $':'ចំណាយ $','Reach':'ការទៅដល់','Views':'ចំនួនមើល','Clicks':'ចុច','Likes':'ចូលចិត្ត',
-'Messages':'សារ','Orders':'ការកុម្ម៉ង់','Save':'រក្សាទុក','Cancel':'បោះបង់','Spend':'ចំណាយ','Reach / views':'ការទៅដល់ / ចំនួនមើល','Clicks / likes':'ចុច / ចូលចិត្ត','Cost per order':'ថ្លៃក្នុងមួយការកុម្ម៉ង់',
+'Active ads':'ពាណិជ្ជកម្មកំពុងដំណើរការ','as of':'គិតត្រឹម','Messages':'សារ','Orders':'ការកុម្ម៉ង់','Save':'រក្សាទុក','Cancel':'បោះបង់','Spend':'ចំណាយ','Reach / views':'ការទៅដល់ / ចំនួនមើល','Clicks / likes':'ចុច / ចូលចិត្ត','Cost per order':'ថ្លៃក្នុងមួយការកុម្ម៉ង់',
 'Monthly target':'គោលដៅប្រចាំខែ','daily target × days in the month':'គោលដៅប្រចាំថ្ងៃ × ចំនួនថ្ងៃក្នុងខែ','Videos / day':'វីដេអូ / ថ្ងៃ','Photo posts / day':'ការផុសរូបភាព / ថ្ងៃ','Lives / day':'ឡាយវ៍ / ថ្ងៃ',
 'Posted so far':'បានផុសរហូតមកដល់ពេលនេះ','Target pace':'ល្បឿនតាមគោលដៅ','Video post':'ផុសវីដេអូ','Photo post':'ផុសរូបភាព','Trend':'និន្នាការ','By type per day':'តាមប្រភេទក្នុងមួយថ្ងៃ',
 'Orders per $1 spent / per 1,000 reach':'ការកុម្ម៉ង់ក្នុង $1 ដែលចំណាយ / ក្នុង 1,000 ការទៅដល់','Top items':'ទំនិញកំពូល','by orders':'តាមការកុម្ម៉ង់','No data':'គ្មានទិន្នន័យ',
