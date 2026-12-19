@@ -1,292 +1,313 @@
-// scripts/marketing-report.js — runs in GitHub Actions every Monday morning (Phnom Penh time).
-// Weekly marketing report, sent ONLY to the owner's own Telegram chat (never the staff group):
-//   1. Gemini looks at the photo of every post staff saved in the Marketing tool last week and tags
-//      its style (indoor/outdoor, kid model/flat lay, ...). Each post is tagged once and remembered.
-//   2. Each post is linked to its Facebook results (views, reactions, comments, shares, boost spend,
-//      from marketingDesk/postStats) and to how many of its items sold in the 7 days after it went up.
-//   3. Report: styles/items to REORDER (did well + sold, now out of stock or low),
-//      what to POST MORE of next week (format, indoor/outdoor, model, which items) with an example
-//      photo made by Gemini, and what to STOP doing.
-//   A copy is saved in Firestore (marketing_settings/weeklyReports) and shown in the Marketing tool.
+// scripts/marketing-stats.js — runs in GitHub Actions every hour.
+// Reads the post links staff saved in the Marketing tool (marketingDesk/day-YYYY-MM-DD → made[]),
+// finds each post on the three Goat Kids Pages, pulls its results from Meta (views/reach, reactions,
+// comments, shares) and, if the post was boosted, the ad results from the UNG ad account.
+// Writes everything to marketingDesk/postStats, which the Marketing tool shows under each post.
+// Also writes marketingDesk/recentPosts: the last few days of posts/reels on all three Pages, so staff can
+// pick their post from a list in the Marketing tool instead of pasting a link.
 //
 // Secrets (GitHub → Settings → Secrets and variables → Actions):
-//   FIREBASE_SERVICE_ACCOUNT   already there (same as the post results job)
-//   META_TOKEN                 already there (only READ: to get each post's photo)
-//   GEMINI_API_KEY             your Gemini key (the free one works for tagging and the report)
-//   TELEGRAM_BOT_TOKEN         token of @Goatkids002_bot (AI_TELEGRAM_BOT_TOKEN in functions\.env)
-//   TELEGRAM_REPORT_CHAT_ID    YOUR own Telegram id (only you get the report)
-// Optional: GEMINI_MODEL, GEMINI_IMAGE_MODEL, REPORT_IMAGES=0 (no example photos), REPORT_DRY=1 (print only)
-// Read-only on Meta and on the shop data. It never posts to Facebook.
+//   META_TOKEN                 System user token (livedeskbot): ads_read, read_insights, pages_read_engagement
+//   FIREBASE_SERVICE_ACCOUNT   Service account JSON (already used by the Hosting deploy). Needs Firestore write access.
+// Read-only on Meta: this script never posts, spends or changes ads.
 
 const admin = require('firebase-admin');
 
 const GRAPH = 'https://graph.facebook.com/' + (process.env.GRAPH_VERSION || 'v23.0');
-const GEM = 'https://generativelanguage.googleapis.com/v1beta/';
-const META_TOKEN = process.env.META_TOKEN || '';
-const GKEY = process.env.GEMINI_API_KEY || '';
-const TG_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || '').trim().replace(/^AI_TELEGRAM_BOT_TOKEN=/, '').replace(/^["']|["']$/g, '');
-const TG_CHAT = String(process.env.TELEGRAM_REPORT_CHAT_ID || '').trim().replace(/^Id:\s*/i, '');
-const tgErrors = [];
-const DRY = process.env.REPORT_DRY === '1';
-const WANT_IMAGES = process.env.REPORT_IMAGES !== '0';
-const PAGES = [{ id: '510441822722202', name: 'Goat Kids' }, { id: '1178775641976170', name: 'Goat Kids 271' }];
-const STORES = [['GOAT-GOAT-KIDS-PH-6012', 'PH'], ['GOAT-GOAT-KIDS-271-0889', '271']]; // 1979 is only the master list
+const TOKEN = process.env.META_TOKEN;
+const AD_ACCOUNT = 'act_150298993775632';               // UNG
+const PAGES = [
+  { id: '510441822722202', name: 'Goat Kids' },
+  { id: '1178775641976170', name: 'Goat Kids 271' },
+  { id: '1274330502433015', name: 'Goat Kids. Kids Clothing' }
+];
 const COL = 'marketingDesk';
-const TZ_OFFSET_H = 7, DAY = 864e5;
-const LOW_STOCK = Number(process.env.LOW_STOCK || 3);
-const MAX_TAGS_PER_RUN = 60, MAX_IMAGES = 2;
+const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 30);   // posts saved in the last N days keep updating
+const TZ_OFFSET_H = 7;
+const PICK_DAYS = 3;                                     // how many days of posts staff can pick from                                   // Phnom Penh
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dayKeyOf = (d) => new Date(d.getTime() + TZ_OFFSET_H * 3600e3).toISOString().slice(0, 10);
-const addDays = (key, n) => { const d = new Date(key + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const nkey = (s) => String(s || '').trim().toLowerCase();
-const toMs = (v) => (!v ? 0 : typeof v === 'number' ? v : v.toMillis ? v.toMillis() : v._seconds ? v._seconds * 1000 : v.seconds ? v.seconds * 1000 : Date.parse(v) || 0);
-const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-// Same hash as the Marketing page / post results job use for a link.
-function linkKey(link) { let h = 0x811c9dc5; const s = String(link || '').trim(); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return 'p' + h.toString(36); }
-
-// ---------- Meta (read only): the photo of a post ----------
-const pageTokens = {};
-async function graph(path, params = {}, token = META_TOKEN) {
-  const url = new URL(GRAPH + '/' + path);
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-  url.searchParams.set('access_token', token);
-  const r = await fetch(url); const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j.error && j.error.message) || 'HTTP ' + r.status);
-  return j;
+// ---------- small helpers ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function dayKeyOf(date){ const d = new Date(date.getTime() + TZ_OFFSET_H * 3600e3); return d.toISOString().slice(0, 10); }
+function addDays(key, n){ const d = new Date(key + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+// Same hash as the Marketing page uses to look up a link's results.
+function linkKey(link){
+  let h = 0x811c9dc5; const s = String(link || '').trim();
+  for (let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return 'p' + h.toString(36);
 }
-async function tokenFor(postId) {
-  const page = PAGES.find((p) => String(postId).startsWith(p.id + '_'));
-  if (!page) return META_TOKEN;
-  if (!pageTokens[page.id]) { try { pageTokens[page.id] = (await graph(page.id, { fields: 'access_token' })).access_token || META_TOKEN; } catch (e) { pageTokens[page.id] = META_TOKEN; } }
-  return pageTokens[page.id];
-}
-async function postPicture(postId) {
-  if (!postId || !META_TOKEN) return '';
-  const tok = await tokenFor(postId);
-  try { const j = await graph(postId, { fields: 'full_picture' }, tok); if (j.full_picture) return j.full_picture; } catch (e) {}
-  try { const vid = String(postId).split('_').pop(); const j = await graph(vid, { fields: 'picture' }, tok); if (j.picture) return j.picture; } catch (e) {}
-  return '';
-}
-
-// ---------- Gemini ----------
-let textModel = process.env.GEMINI_MODEL || '', imageModel = process.env.GEMINI_IMAGE_MODEL || '';
-async function pickModels() {
-  // Uses the models your key can really use, so a renamed model doesn't break the report.
-  let names = [];
+function normUrl(u){
   try {
-    const r = await fetch(GEM + 'models?pageSize=200&key=' + encodeURIComponent(GKEY)); const j = await r.json();
-    names = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name.replace(/^models\//, ''));
-  } catch (e) {}
-  const score = (n) => (n.match(/(\d+(?:\.\d+)?)/) ? parseFloat(RegExp.$1) : 0) - (/preview|exp/.test(n) ? 0.01 : 0);
-  if (!textModel) {
-    const flash = names.filter((n) => /^gemini-[\d.]+-flash$/.test(n)).sort((a, b) => score(b) - score(a));
-    textModel = flash[0] || names.filter((n) => /flash/.test(n) && !/image|tts|audio|live|lite/.test(n)).sort((a, b) => score(b) - score(a))[0] || 'gemini-3.8-flash';
-  }
-  if (!imageModel) imageModel = names.filter((n) => /image/.test(n) && /gemini/.test(n)).sort((a, b) => score(b) - score(a))[0] || '';
-  console.log(`Gemini text model: ${textModel} · image model: ${imageModel || '(none available)'}`);
+    const x = new URL(String(u).trim());
+    x.hostname = x.hostname.replace(/^(m|mbasic|web|www)\./, '');
+    const keep = ['story_fbid', 'id', 'fbid', 'v'];
+    const q = [...x.searchParams].filter(([k]) => keep.includes(k)).map(([k, v]) => k + '=' + v).sort().join('&');
+    return (x.hostname + x.pathname.replace(/\/+$/, '') + (q ? '?' + q : '')).toLowerCase();
+  } catch (e) { return String(u || '').trim().toLowerCase(); }
 }
-async function gemini(model, parts, json, tries = 3) {
-  for (let i = 0; i < tries; i++) {
-    const r = await fetch(GEM + 'models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(GKEY), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts }], ...(json ? { generationConfig: { responseMimeType: 'application/json', temperature: 0.4 } } : {}) }) });
+// Every id-like piece of a link: numeric ids and pfbid tokens.
+function idsInUrl(u){
+  const out = new Set(); let x;
+  try { x = new URL(String(u).trim()); } catch (e) { return out; }
+  ['story_fbid', 'fbid', 'v'].forEach(k => { const v = x.searchParams.get(k); if (v) out.add(v.toLowerCase()); });
+  x.pathname.split('/').forEach(seg => { if (/^\d{8,}$/.test(seg) || /^pfbid/i.test(seg)) out.add(seg.toLowerCase()); });
+  return out;
+}
+
+async function graph(path, params = {}, token = TOKEN){
+  const url = new URL(path.startsWith('http') ? path : GRAPH + '/' + path.replace(/^\//, ''));
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, typeof v === 'string' ? v : JSON.stringify(v)));
+  if (!url.searchParams.has('access_token')) url.searchParams.set('access_token', token);
+  for (let attempt = 0; attempt < 3; attempt++){
+    const r = await fetch(url);
     const j = await r.json().catch(() => ({}));
     if (r.ok) return j;
-    if ((r.status === 429 || r.status >= 500) && i < tries - 1) { await sleep(20000 * (i + 1)); continue; } // free tier speed limit
-    throw new Error((j.error && j.error.message) || 'Gemini HTTP ' + r.status);
+    const code = j.error && j.error.code;
+    if ([4, 17, 32, 613].includes(code) && attempt < 2){ await sleep(5000 * (attempt + 1)); continue; }   // rate limit
+    const err = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); err.code = code; throw err;
   }
 }
-const textOf = (j) => ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
-function parseJson(t) { t = String(t || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, ''); try { return JSON.parse(t); } catch (e) { const m = t.match(/\{[\s\S]*\}/); return m ? JSON.parse(m[0]) : null; } }
-
-async function imagePart(url) {
-  const r = await fetch(url); if (!r.ok) throw new Error('photo HTTP ' + r.status);
-  const buf = Buffer.from(await r.arrayBuffer());
-  return { inline_data: { mime_type: (r.headers.get('content-type') || 'image/jpeg').split(';')[0], data: buf.toString('base64') } };
-}
-const TAG_PROMPT = `You are looking at the photo of a Facebook post from GOAT KIDS, a children's clothing shop in Phnom Penh.
-Describe its style. Answer ONLY with JSON:
-{"setting":"indoor shop|indoor home|studio|outdoor|other","model":"kid model|several kids|adult with kid|mannequin|flat lay|hanger|no product","shot":"full outfit|close-up detail|group of items|collage","outfit":"short words, e.g. party dress, smart set, casual set, uniform","colours":"main colours","light":"bright|natural|dim","textOnPhoto":true,"style":"one short sentence about the look"}`;
-async function tagPost(url) {
-  const j = await gemini(textModel, [{ text: TAG_PROMPT }, await imagePart(url)], true);
-  return parseJson(textOf(j));
+async function graphAll(path, params, token){
+  const out = []; let j = await graph(path, params, token);
+  for (let pages = 0; j && pages < 20; pages++){
+    (j.data || []).forEach(x => out.push(x));
+    if (!j.paging || !j.paging.next) break;
+    j = await graph(j.paging.next, {}, token);
+  }
+  return out;
 }
 
-// ---------- shop data: stock and sales from PH + 271 ----------
-async function loadShop(db, since) {
-  const byName = {}, orders = [];
-  for (const [sid, nm] of STORES) {
-    const ref = db.collection('stores').doc(sid), byId = {};
-    const ps = await ref.collection('products').get();
-    ps.forEach((d) => {
-      const x = d.data(); if (x.active === false) return;
-      const sz = x.sizes || [], stock = sz.length ? sz.reduce((t, z) => t + (+z.qty || 0), 0) : (+x.stock || 0);
-      const k = nkey(x.name); if (!k) return;
-      const o = byName[k] || (byName[k] = { name: x.name, category: x.category || '', price: x.price || 0, stock: 0, by: {}, sizes: new Set(), sold7: 0, sold30: 0, added: 0 });
-      o.stock += stock; o.by[nm] = stock; sz.forEach((z) => { if (+z.qty > 0) o.sizes.add(z.name); });
-      const ad = toMs(x.addedAt); if (ad && (!o.added || ad < o.added)) o.added = ad;
-      byId[sid + '/' + d.id] = o; if (x.id != null) byId[sid + '/' + x.id] = o;
+// Short "share" links (facebook.com/share/..., fb.watch) only show the real post after a redirect.
+async function expandShareLink(link){
+  if (!/facebook\.com\/share\/|fb\.watch\//i.test(link)) return link;
+  try {
+    const r = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' } });
+    if (r.url && !/login|checkpoint/i.test(r.url)) return r.url;
+  } catch (e) {}
+  return link;
+}
+
+// ---------- Firestore ----------
+function initFirebase(){
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!raw) throw new Error('FIREBASE_SERVICE_ACCOUNT secret is missing.');
+  admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });
+  return admin.firestore();
+}
+async function savedPosts(db){
+  const today = dayKeyOf(new Date()), out = [];
+  for (let i = 0; i <= LOOKBACK_DAYS; i++){
+    const k = addDays(today, -i);
+    const s = await db.collection(COL).doc('day-' + k).get();
+    if (!s.exists) continue;
+    (s.data().made || []).forEach(m => { if (m && m.link) out.push({ day: k, link: String(m.link).trim(), postId: m.postId || '', type: m.type || 'post', product: m.product || '', at: Number(m.at) || 0, caption: m.caption || '' }); });
+  }
+  const seen = new Set();
+  return out.filter(p => !seen.has(p.link) && seen.add(p.link));
+}
+
+// ---------- Pages: build an index of recent posts so saved links can be matched ----------
+async function pageToken(page){
+  try { const j = await graph(page.id, { fields: 'access_token' }); if (j.access_token) return j.access_token; } catch (e) {
+    console.warn(`  ${page.name}: no Page token (${e.message}) — trying with the system user token.`);
+  }
+  return TOKEN;
+}
+async function indexPage(page, sinceUnix){
+  const tok = await pageToken(page);
+  page.token = tok;
+  const items = [];
+  try {
+    const posts = await graphAll(page.id + '/posts', { fields: 'id,permalink_url,created_time,message,full_picture', since: String(sinceUnix), limit: '100' }, tok);
+    posts.forEach(p => items.push({ postId: p.id, permalink: p.permalink_url, created: p.created_time, message: p.message || '', img: p.full_picture || '' }));
+  } catch (e) { console.warn(`  ${page.name}: could not list posts — ${e.message}`); }
+  try {
+    const reels = await graphAll(page.id + '/video_reels', { fields: 'id,post_id,permalink_url,created_time,description,picture', since: String(sinceUnix), limit: '100' }, tok);
+    reels.forEach(r => items.push({ postId: r.post_id || (page.id + '_' + r.id), videoId: r.id, permalink: r.permalink_url && (r.permalink_url.startsWith('http') ? r.permalink_url : 'https://www.facebook.com' + r.permalink_url), created: r.created_time, message: r.description || '', img: r.picture || '', reel: true }));
+  } catch (e) { console.warn(`  ${page.name}: could not list reels — ${e.message}`); }
+  try {
+    // Finished Facebook Lives (shown under "Live" in the Pick list). No 'since' on this edge, so filter here.
+    const j = await graph(page.id + '/live_videos', { fields: 'id,title,description,permalink_url,creation_time,status,video{id,picture}', limit: '25' }, tok);
+    (j.data || []).filter(v => v.status !== 'LIVE' && v.status !== 'SCHEDULED_UNPUBLISHED' && v.video && Date.parse(v.creation_time) / 1000 >= sinceUnix).forEach(v => {
+      const vid = v.video.id, link = v.permalink_url ? (v.permalink_url.startsWith('http') ? v.permalink_url : 'https://www.facebook.com' + v.permalink_url) : 'https://www.facebook.com/' + page.id + '/videos/' + vid + '/';
+      if (items.some(x => String(x.videoId || '') === vid || String(x.postId).endsWith('_' + vid))){ items.filter(x => String(x.postId).endsWith('_' + vid)).forEach(x => { x.live = true; }); return; }
+      items.push({ postId: page.id + '_' + vid, videoId: vid, permalink: link, created: v.creation_time, message: v.title || v.description || '', img: v.video.picture || '', live: true });
     });
-    const seen = new Set();
-    const add = (o) => {
-      if (!o || seen.has(o.orderId)) return; const t = +o.timestamp || toMs(o.createdAt || o.date);
-      if (!t || t < since || /rejected|refunded|cancel/i.test(o.status || '')) return; seen.add(o.orderId || Math.random());
-      (o.cart || o.items || []).forEach((it) => {
-        const p = byId[sid + '/' + String(it.productId || '')] || byName[nkey(it.name)];
-        if (p) orders.push({ t, p, q: +(it.quantity || it.qty || 1) || 1 });
-      });
-    };
-    try { (await ref.collection('orders').where('timestamp', '>=', since).get()).forEach((d) => add(d.data())); } catch (e) { console.warn(`  ${nm} orders: ${e.message}`); }
-    try { (await db.collection('archivedOrders').where('storeId', '==', sid).where('timestamp', '>=', since).get()).forEach((d) => add(d.data())); } catch (e) {}
-  }
-  const now = Date.now();
-  orders.forEach((o) => { if (o.t >= now - 30 * DAY) o.p.sold30 += o.q; if (o.t >= now - 7 * DAY) o.p.sold7 += o.q; });
-  return { byName, orders };
+  } catch (e) { console.warn(`  ${page.name}: could not list lives — ${e.message}`); }
+  console.log(`  ${page.name}: ${items.length} recent posts/reels/lives found.`);
+  return items.map(it => Object.assign(it, { page }));
 }
-const soldBetween = (orders, p, from, to) => orders.filter((o) => o.p === p && o.t >= from && o.t < to).reduce((t, o) => t + o.q, 0);
+function buildIndex(items){
+  const byUrl = new Map(), byId = new Map();
+  items.forEach(it => {
+    if (it.permalink){ byUrl.set(normUrl(it.permalink), it); idsInUrl(it.permalink).forEach(id => byId.set(id, it)); }
+    const tail = String(it.postId).split('_').pop(); byId.set(tail.toLowerCase(), it);
+    if (it.videoId) byId.set(String(it.videoId).toLowerCase(), it);
+  });
+  return { byUrl, byId };
+}
+function matchLink(index, link){
+  const hit = index.byUrl.get(normUrl(link)); if (hit) return hit;
+  for (const id of idsInUrl(link)){ const h = index.byId.get(id); if (h) return h; }
+  return null;
+}
+// Backup when the link itself can't be read (share links open only for logged-in people):
+// 1) the caption written in the Marketing tool appears in the post text, or
+// 2) exactly one post/reel was published in the 3 hours before the link was saved.
+const squash = t => String(t || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+function matchByCaptionOrTime(items, p, used){
+  const free = items.filter(it => !used.has(it.postId));
+  const cap = squash(p.caption).slice(0, 40);
+  if (cap.length >= 12){
+    const hits = free.filter(it => squash(it.message).includes(cap));
+    if (hits.length === 1) return { it: hits[0], how: 'caption' };
+  }
+  if (p.at){
+    const near = free.filter(it => { const c = Date.parse(it.created); return c <= p.at + 10 * 60e3 && c >= p.at - 3 * 3600e3; })
+      .filter(it => (p.type === 'video') === !!it.reel || !items.some(x => x.reel));
+    if (near.length === 1) return { it: near[0], how: 'time' };
+  }
+  return null;
+}
 
-// ---------- Telegram (only to TELEGRAM_REPORT_CHAT_ID) ----------
-async function tg(method, body, file) {
-  if (DRY) { console.log(`[DRY] ${method}`, file ? '(photo)' : '', String(body.text || body.caption || '').slice(0, 3000)); return { ok: true }; }
-  let opts;
-  if (file) {
-    const fd = new FormData(); Object.entries(body).forEach(([k, v]) => fd.append(k, String(v)));
-    fd.append('photo', new Blob([file.buf], { type: file.mime }), 'idea.' + (file.mime.split('/')[1] || 'png'));
-    opts = { method: 'POST', body: fd };
-  } else opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, opts); const j = await r.json().catch(() => ({}));
-  if (!j.ok) { console.warn(`  Telegram ${method} FAILED: ${j.description || r.status}`); tgErrors.push(`${method}: ${j.description || r.status}`); }
-  return j;
-}
-async function sendLong(html) {
-  const parts = []; let cur = '';
-  html.split('\n').forEach((line) => { if ((cur + '\n' + line).length > 3900) { parts.push(cur); cur = line; } else cur = cur ? cur + '\n' + line : line; });
-  if (cur) parts.push(cur);
-  for (const p of parts) {
-    const j = await tg('sendMessage', { chat_id: TG_CHAT, text: p, parse_mode: 'HTML', disable_web_page_preview: true });
-    if (!j.ok && /parse|entit/i.test(j.description || '')) { tgErrors.pop(); await tg('sendMessage', { chat_id: TG_CHAT, text: p.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') }); }
+// ---------- results for one post ----------
+async function insightValue(objId, edge, metrics, token){
+  // Meta keeps renaming these (impressions → views in Nov 2025), so try each name and keep what works.
+  for (const m of metrics){
+    try {
+      const j = await graph(objId + '/' + edge, { metric: m }, token);
+      const v = j.data && j.data[0] && j.data[0].values && j.data[0].values[0] && j.data[0].values[0].value;
+      if (typeof v === 'number') return { metric: m, value: v };
+    } catch (e) { /* metric not available for this post/version — try the next */ }
   }
+  return null;
+}
+async function postResults(it){
+  const tok = it.page.token || TOKEN, out = {};
+  try {
+    const j = await graph(it.postId, { fields: 'reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares' }, tok);
+    out.reactions = (j.reactions && j.reactions.summary && j.reactions.summary.total_count) || 0;
+    out.comments = (j.comments && j.comments.summary && j.comments.summary.total_count) || 0;
+    out.shares = (j.shares && j.shares.count) || 0;
+  } catch (e) { out.errEngagement = e.message; }
+  const views = await insightValue(it.postId, 'insights', ['post_media_view', 'post_total_media_view'], tok)
+    || (it.videoId && await insightValue(it.videoId, 'video_insights', ['blue_reels_play_count', 'fb_reels_total_plays'], tok));
+  if (views) out.views = views.value;
+  const reach = await insightValue(it.postId, 'insights', ['post_total_media_view_unique', 'post_impressions_unique'], tok)
+    || (it.videoId && await insightValue(it.videoId, 'video_insights', ['post_impressions_unique'], tok));
+  if (reach) out.reach = reach.value;
+  return out;
+}
+
+// ---------- ads: which posts were boosted, and their results ----------
+async function adResultsByPost(sinceKey){
+  const until = dayKeyOf(new Date());
+  const rows = await graphAll(AD_ACCOUNT + '/insights', {
+    level: 'ad', fields: 'ad_id,spend,reach,impressions', time_range: { since: sinceKey, until }, limit: '500'
+  });
+  const byAd = new Map(rows.map(r => [r.ad_id, r]));
+  const ids = [...byAd.keys()], byPost = new Map();
+  for (const adId of ids){
+    let a;
+    try { a = await graph(adId, { fields: 'creative{effective_object_story_id,object_story_id}' }); } catch (e) { console.warn(`  Ad ${adId}: ${e.message}`); continue; }
+    {
+      const story = a.creative && (a.creative.effective_object_story_id || a.creative.object_story_id);
+      if (!story) continue;
+      const r = byAd.get(adId), cur = byPost.get(story) || { adSpend: 0, adReach: 0, adImpressions: 0, ads: 0 };
+      cur.adSpend += Number(r.spend) || 0; cur.adReach += Number(r.reach) || 0; cur.adImpressions += Number(r.impressions) || 0; cur.ads++;
+      byPost.set(story, cur);
+    }
+  }
+  byPost.forEach(v => { v.adSpend = Math.round(v.adSpend * 100) / 100; });
+  console.log(`  Ads: ${rows.length} ad(s) with results, linked to ${byPost.size} post(s).`);
+  return byPost;
 }
 
 // ---------- main ----------
 (async () => {
-  for (const [k, v] of Object.entries({ GEMINI_API_KEY: GKEY, FIREBASE_SERVICE_ACCOUNT: process.env.FIREBASE_SERVICE_ACCOUNT }))
-    if (!v) throw new Error(k + ' secret is missing.');
-  if (!DRY && (!TG_TOKEN || !TG_CHAT)) throw new Error('TELEGRAM_BOT_TOKEN and TELEGRAM_REPORT_CHAT_ID secrets are needed.');
-  admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
-  const db = admin.firestore();
-  await pickModels();
-
-  const today = dayKeyOf(new Date()), weekStart = addDays(today, -7), now = Date.now();
-  // 1. posts staff saved last week (Mon..Sun), with their Facebook results
-  const posts = [];
-  for (let i = 1; i <= 7; i++) {
-    const k = addDays(today, -i), s = await db.collection(COL).doc('day-' + k).get();
-    if (s.exists) (s.data().made || []).forEach((m) => { if (m && m.link && !posts.some((p) => p.link === m.link)) posts.push({ day: k, ...m }); });
-  }
-  const statsDoc = await db.collection(COL).doc('postStats').get();
-  const stats = (statsDoc.exists && statsDoc.data().posts) || {};
-  console.log(`Posts saved from ${weekStart} to ${addDays(today, -1)}: ${posts.length}`);
-
-  // 2. style tags (cached, each post is read by Gemini only once)
-  const tagRef = db.collection('marketing_settings').doc('postStyles');
-  const tagDoc = await tagRef.get(), tags = (tagDoc.exists && tagDoc.data().byPost) || {}, newTags = {};
-  let tagged = 0, tagErr = '';
-  for (const p of posts) {
-    const st = stats[linkKey(p.link)] || {}; p.stats = st; p.pid = st.postId || p.postId || '';
-    const key = (p.pid || linkKey(p.link)).replace(/[./]/g, '_');
-    p.tagKey = key;
-    if (tags[key]) { p.tags = tags[key]; continue; }
-    if (tagged >= MAX_TAGS_PER_RUN) continue;
+  if (!TOKEN) throw new Error('META_TOKEN secret is missing.');
+  const db = initFirebase();
+  // Whole ad account per day (all ads, not only boosted posts): yesterday and today so far.
+  // Messages = chats that the ads started (Meta "messaging conversations started"), read from the ads' actions.
+  const todayKey = dayKeyOf(new Date()), yKey = addDays(todayKey, -1), daily = {};
+  const MSG_ACTIONS = ['onsite_conversion.messaging_conversation_started_7d', 'messaging_conversation_started_7d'];
+  for (const key of [yKey, todayKey]){
     try {
-      const pic = await postPicture(p.pid);
-      if (!pic) continue;
-      p.tags = await tagPost(pic); p.tags.img = pic; newTags[key] = p.tags; tagged++;
-      await sleep(6500); // stay under the free Gemini speed limit
-    } catch (e) { tagErr = e.message; console.warn(`  tag ${p.link}: ${e.message}`); }
+      const j = await graph(AD_ACCOUNT + '/insights', { fields: 'spend,reach,impressions,actions', time_range: { since: key, until: key } });
+      const r = (j.data && j.data[0]) || {};
+      const act = (r.actions || []).find(a => MSG_ACTIONS.includes(a.action_type));
+      daily[key] = { adSpend: Math.round((Number(r.spend) || 0) * 100) / 100, adReach: Number(r.reach) || 0, adImpressions: Number(r.impressions) || 0,
+        adMsgs: act ? Number(act.value) || 0 : 0, updatedAt: Date.now() };
+      console.log(`  All ads on ${key}: $${daily[key].adSpend} spend, ${daily[key].adReach} reach, ${daily[key].adMsgs} messages started.`);
+    } catch (e) { console.warn(`  All ads ${key}: ` + e.message); }
   }
-  if (Object.keys(newTags).length) await tagRef.set({ byPost: newTags }, { merge: true });
-  console.log(`Style tags: ${tagged} new, ${posts.filter((p) => p.tags).length}/${posts.length} posts have a style.`);
+  // Ads running right now (delivery status Active).
+  let adsNow = null;
+  try {
+    // Meta still calls an ad ACTIVE after its ad set or campaign has ended, so leave those out,
+    // the same way Ads Manager shows them as "Completed".
+    const list = await graphAll(AD_ACCOUNT + '/ads', { fields: 'id,name,adset{end_time},campaign{stop_time}', effective_status: ['ACTIVE'], limit: '200' });
+    const now = Date.now(), ended = t => t && Date.parse(t) <= now;
+    const live = list.filter(ad => !ended(ad.adset && ad.adset.end_time) && !ended(ad.campaign && ad.campaign.stop_time));
+    adsNow = { count: live.length, names: live.map(ad => ad.name || ad.id).slice(0, 50), at: now };
+    console.log(`  Active ads now: ${live.length} (${list.length - live.length} more have ended): ${adsNow.names.join(' | ')}`);
+  } catch (e) { console.warn('  Active ads: ' + e.message); }
+  if (adsNow) await db.collection(COL).doc('postStats').set({ adsNow }, { merge: true });
+  if (Object.keys(daily).length) await db.collection(COL).doc('postStats').set({ daily }, { merge: true });
 
-  // 3. link posts to sales (7 days after the post) and build the data for the report
-  const shop = await loadShop(db, now - 45 * DAY);
-  const postRows = posts.map((p) => {
-    const st = p.stats, at = p.at || Date.parse(p.day + 'T12:00:00+07:00');
-    const items = String(p.product || '').split(',').map((s) => s.trim()).filter(Boolean);
-    const sales = items.map((n) => { const it = shop.byName[nkey(n)]; return it ? { item: it.name, soldAfter: soldBetween(shop.orders, it, at, at + 7 * DAY), soldBefore: soldBetween(shop.orders, it, at - 7 * DAY, at), stockNow: it.stock } : { item: n, notFound: true }; });
-    return { day: p.day, type: p.type, page: st.page || '', views: st.views ?? st.reach ?? null, reactions: st.reactions || 0, comments: st.comments || 0, shares: st.shares || 0,
-      boostSpend: st.adSpend || 0, style: p.tags ? (({ img, ...t }) => t)(p.tags) : null, items: sales, caption: String(p.caption || '').slice(0, 120) };
-  });
-  const products = Object.values(shop.byName);
-  const reorderCands = products.filter((p) => p.sold30 >= 2 && p.stock <= LOW_STOCK).sort((a, b) => b.sold30 - a.sold30).slice(0, 25)
-    .map((p) => ({ item: p.name, category: p.category, sold30: p.sold30, sold7: p.sold7, stockNow: p.stock, sizesLeft: [...p.sizes], featuredInPosts: postRows.filter((r) => r.items.some((i) => i.item === p.name)).length }));
-  const goodStock = products.filter((p) => p.stock >= 6 && p.sizes.size >= 2).sort((a, b) => b.sold7 - a.sold7 || b.sold30 - a.sold30).slice(0, 25)
-    .map((p) => ({ item: p.name, category: p.category, sold7: p.sold7, sold30: p.sold30, stock: p.stock, sizes: [...p.sizes] }));
+  const posts = await savedPosts(db);
+  console.log(`Saved post links in the last ${LOOKBACK_DAYS} days: ${posts.length}`);
 
-  // 4. Gemini writes the report from the real numbers
-  const prompt = `You are the marketing analyst for GOAT KIDS, a children's clothing shop in Phnom Penh, Cambodia (Facebook pages "Goat Kids" and "Goat Kids 271"; stores PH and 271).
-Week: ${weekStart} to ${addDays(today, -1)}. Below is REAL data. Use only this data, do not invent numbers. If there is too little data, say so.
+  const oldestKey = posts.reduce((a, p) => p.day < a ? p.day : a, addDays(dayKeyOf(new Date()), -PICK_DAYS));
+  const sinceKey = addDays(oldestKey, -3);
+  const sinceUnix = Math.floor(new Date(sinceKey + 'T00:00:00Z').getTime() / 1000);
 
-POSTS LAST WEEK (style = what the photo looks like; views/reactions from Facebook; soldAfter = pieces of that item sold in the 7 days after the post, soldBefore = 7 days before):
-${JSON.stringify(postRows)}
+  let items = [];
+  for (const page of PAGES) items = items.concat(await indexPage(page, sinceUnix));
+  const index = buildIndex(items);
 
-ITEMS SELLING WELL BUT NOW OUT OF STOCK OR LOW (stock <= ${LOW_STOCK}):
-${JSON.stringify(reorderCands)}
+  // List for the "Pick post" button in the Marketing tool (newest first, no tokens or secrets).
+  const pickSince = Date.now() - PICK_DAYS * 86400e3, seenPick = new Set();
+  const pick = items.filter(it => Date.parse(it.created) >= pickSince && it.permalink && !seenPick.has(it.postId) && seenPick.add(it.postId))
+    .sort((a, b) => Date.parse(b.created) - Date.parse(a.created)).slice(0, 60)
+    .map(it => ({ postId: it.postId, page: it.page.name, link: it.permalink, created: Date.parse(it.created), text: String(it.message || '').slice(0, 160), img: it.img || '', reel: !!it.reel, live: !!it.live }));
+  await db.collection(COL).doc('recentPosts').set({ updatedAt: Date.now(), items: pick });
+  console.log(`  Pick list: ${pick.length} post(s)/reel(s) from the last ${PICK_DAYS} days saved.`);
+  if (!posts.length) return;
+  const byPostId = new Map(items.map(it => [it.postId, it]));
 
-ITEMS WITH GOOD STOCK AND SIZES (can be promoted next week):
-${JSON.stringify(goodStock)}
+  let ads = new Map(), adsErr = '';
+  try { ads = await adResultsByPost(sinceKey); } catch (e) { adsErr = e.message; console.warn('  Ads: ' + e.message); }
 
-Answer ONLY with JSON in this shape (simple English, short sentences, for a busy shop owner):
-{"summary":"3-4 sentences: what worked best last week and why (style, format, setting, model), with numbers",
- "bestStyles":[{"style":"e.g. outdoor video with kid model","why":"numbers that prove it"}],
- "reorder":[{"item":"name","style":"what kind of style to buy more of","why":"sold X in 30 days, Y left, post got Z views"}],
- "postMore":[{"idea":"short title","format":"video|photo|live","setting":"indoor|outdoor","model":"kid model|flat lay|...","items":["names from the good-stock list"],"why":"based on which results","imagePrompt":"English prompt for an example photo of this idea: children's clothing, the setting, the model type, the light, the colours. No text, no logos, no real people's faces close-up."}],
- "stop":[{"what":"what did not work","why":"numbers"}]}
-Give at most 5 reorder, 3 postMore, 3 stop, 3 bestStyles.`;
-  let rep;
-  try { rep = parseJson(textOf(await gemini(textModel, [{ text: prompt }], true))); } catch (e) { rep = null; console.warn('Report: ' + e.message); }
-  if (!rep) rep = { summary: 'Gemini could not write the report this week. The numbers are below.', bestStyles: [], postMore: [], stop: [],
-    reorder: reorderCands.slice(0, 5).map((r) => ({ item: r.item, style: r.category, why: `sold ${r.sold30} in 30 days, ${r.stockNow} left` })) };
-
-  // 5. example photos for the posting ideas (Gemini image model)
-  const images = []; let imgNote = '';
-  if (WANT_IMAGES && imageModel) {
-    for (const idea of (rep.postMore || []).slice(0, MAX_IMAGES)) {
-      if (!idea.imagePrompt) continue;
-      try {
-        const j = await gemini(imageModel, [{ text: 'Example photo for a children\'s clothing shop Facebook post. ' + idea.imagePrompt }], false, 2);
-        const part = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).find((p) => p.inlineData || p.inline_data);
-        const d = part && (part.inlineData || part.inline_data);
-        if (d) images.push({ idea, buf: Buffer.from(d.data, 'base64'), mime: d.mimeType || d.mime_type || 'image/png' });
-        else imgNote = 'Gemini did not return a photo.';
-      } catch (e) { imgNote = e.message; console.warn('  example photo: ' + e.message); }
+  const results = {}; let found = 0; const used = new Set();
+  for (const p of posts){
+    const link = await expandShareLink(p.link);
+    let it = (p.postId && byPostId.get(p.postId)) || null, how = 'picked';
+    if (!it){ it = matchLink(index, link); how = 'link'; }
+    if (!it){ const m = matchByCaptionOrTime(items, p, used); if (m){ it = m.it; how = m.how; } }
+    console.log(`  ${p.day} ${p.link} → ${it ? it.page.name + ' ' + it.postId + ' (by ' + how + ')' : 'NOT FOUND'}`);
+    if (it) used.add(it.postId);
+    const rec = { link: p.link, day: p.day, updatedAt: Date.now() };
+    if (!it){
+      rec.status = 'notFound';
+      rec.note = 'Post not found on the Goat Kids Pages. Use the post\'s own link (… → Copy link), not a share link.';
+    } else {
+      found++;
+      Object.assign(rec, { status: 'ok', postId: it.postId, page: it.page.name, matchedBy: how }, await postResults(it));
+      const ad = ads.get(it.postId);
+      if (ad) Object.assign(rec, ad, { boosted: true });
     }
-  } else if (WANT_IMAGES) imgNote = 'No Gemini image model is available for this key.';
+    results[linkKey(p.link)] = rec;
+  }
 
-  // 6. send to the owner only, and save a copy
-  const L = (a, f) => (a || []).map(f).join('\n');
-  const html = [
-    `📊 <b>GOAT KIDS weekly marketing report</b>\n${weekStart} → ${addDays(today, -1)} · ${posts.length} posts`,
-    `\n${esc(rep.summary || '')}`,
-    rep.bestStyles && rep.bestStyles.length ? `\n🏆 <b>What worked</b>\n${L(rep.bestStyles, (b) => `• <b>${esc(b.style)}</b> — ${esc(b.why)}`)}` : '',
-    `\n🛒 <b>Reorder for the next stock order</b>\n${L(rep.reorder, (r, i) => `${i + 1}. <b>${esc(r.item)}</b>${r.style ? ' (' + esc(r.style) + ')' : ''} — ${esc(r.why)}`) || 'Nothing urgent this week.'}`,
-    `\n📣 <b>Post more of next week</b>\n${L(rep.postMore, (p, i) => `${i + 1}. <b>${esc(p.idea)}</b> · ${esc(p.format)} · ${esc(p.setting)} · ${esc(p.model)}\n   Items: ${esc((p.items || []).join(', '))}\n   Why: ${esc(p.why)}`) || '—'}`,
-    rep.stop && rep.stop.length ? `\n🚫 <b>Stop doing</b>\n${L(rep.stop, (s) => `• ${esc(s.what)} — ${esc(s.why)}`)}` : '',
-    posts.length && !posts.some((p) => p.tags) ? `\n⚠️ Could not read the post photos${tagErr ? ': ' + esc(tagErr) : ''}.` : '',
-    WANT_IMAGES && !images.length && imgNote ? `\n🖼 Example photos skipped: ${esc(imgNote).slice(0, 200)}` : '',
-  ].filter(Boolean).join('\n');
-  if (!DRY) {
-    const me = await tg('getMe', {});
-    console.log(me.ok ? `Telegram bot: @${me.result.username} → sending to chat ${TG_CHAT}` : 'Telegram bot token is not working.');
-  }
-  await sendLong(html);
-  for (const im of images) {
-    await tg('sendPhoto', { chat_id: TG_CHAT, caption: `🖼 Example idea: ${im.idea.idea} (${im.idea.format}, ${im.idea.setting}, ${im.idea.model}). Made by Gemini, only to show the idea.`.slice(0, 1024) }, im);
-  }
-  await db.collection('marketing_settings').doc('weeklyReports').set({ reports: { [today]: {
-    week: `${weekStart} → ${addDays(today, -1)}`, posts: posts.length, report: rep, images: images.length, createdAt: Date.now() } } }, { merge: true });
-  if (tgErrors.length) throw new Error('Report was made and saved, but Telegram did not deliver it: ' + tgErrors[0] +
-    (/chat not found|initiate|blocked|forbidden/i.test(tgErrors[0]) ? ' → Check TELEGRAM_REPORT_CHAT_ID (your Id from @userinfobot) and press Start in the bot.' : /unauthorized|not found/i.test(tgErrors[0]) ? ' → Check TELEGRAM_BOT_TOKEN.' : ''));
-  console.log(`Done: report sent${DRY ? ' (dry run)' : ''}, ${images.length} example photo(s).`);
-})().catch((e) => { console.error('FAILED: ' + (e.message || e)); process.exit(1); });
+  await db.collection(COL).doc('postStats').set({
+    updatedAt: Date.now(), posts: results, lastRun: { checked: posts.length, found, adsErr }
+  }, { merge: true });
+  // Daily snapshot per post (same format the Marketing page writes), for the Trend / Per day columns.
+  const hist = {};
+  Object.entries(results).forEach(([k, r]) => { if (r.status !== 'ok') return;
+    hist[k] = { [todayKey]: [Number(r.views != null ? r.views : r.reach) || 0, Number(r.reach) || 0,
+      (Number(r.reactions) || 0) + (Number(r.comments) || 0) + (Number(r.shares) || 0), Math.round((Number(r.adSpend) || 0) * 100) / 100] }; });
+  if (Object.keys(hist).length) await db.collection('marketing_settings').doc('statHistory').set({ p: hist }, { merge: true });
+  console.log(`Done: ${found}/${posts.length} posts matched and saved to ${COL}/postStats.`);
+})().catch(e => { console.error('FAILED: ' + (e.message || e)); process.exit(1); });
