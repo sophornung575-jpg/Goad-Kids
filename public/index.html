@@ -18066,7 +18066,24 @@ window.GK_TG = null;
             var q = STATE.products[i];
             if (q && q.name && String(q.name).trim().toLowerCase() === k) return q.id;
         }
+        // Facebook lists each size as its own item: "Cutie Dresses_310 - Size 160"
+        var m = key.match(/^(.*?)\s*[-–]\s*size\s*(.+)$/i);
+        if (m) { var id2 = resolve(m[1]); if (id2) { linkSize = m[2].trim(); return id2; } }
         return null;
+    }
+    var linkSize = '';
+    // pick the size from the link (if it is in stock) once the item window is open
+    function preselectSize(id) {
+        if (!linkSize) return;
+        var want = linkSize.toLowerCase(); linkSize = '';
+        setTimeout(function () {
+            var box = document.getElementById('pdSizeOptions'); if (!box) return;
+            var opts = box.querySelectorAll('.size-option');
+            for (var i = 0; i < opts.length; i++) {
+                var t = (opts[i].firstChild && opts[i].firstChild.textContent || '').trim().toLowerCase();
+                if (t === want && !opts[i].classList.contains('disabled')) { opts[i].click(); return; }
+            }
+        }, 50);
     }
     function openFromLink(key) {
         if (!key) return;
@@ -18076,7 +18093,7 @@ window.GK_TG = null;
             var id = typeof openProductDetail === 'function' ? resolve(key) : null;
             if (id) {
                 try { if (typeof showTab === 'function') showTab('store'); } catch (e) {}
-                try { openProductDetail(id); } catch (e) { console.warn('Open product from link failed:', e); }
+                try { openProductDetail(id); preselectSize(id); } catch (e) { console.warn('Open product from link failed:', e); }
                 return;
             }
             if (tries < 60) setTimeout(waitAndOpen, 500); // up to 30 seconds while products load
