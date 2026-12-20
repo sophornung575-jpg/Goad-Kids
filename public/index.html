@@ -18037,8 +18037,9 @@ window.GK_TG = null;
 
 <script>
 // =====================================================================
-// OPEN ONE PRODUCT FROM A LINK — used by the Telegram AI photo cards.
+// OPEN ONE PRODUCT FROM A LINK — Telegram AI photo cards and Facebook catalog links.
 //   https://goat-kids-store.web.app/?product=<id>   (or Telegram start_param)
+//   https://goat-kids-store.web.app/#<product name>  (Facebook / Messenger product cards)
 // Waits until the products have loaded, then opens that item's detail
 // window so the customer only has to pick a size and add to cart.
 // =====================================================================
@@ -18050,19 +18051,40 @@ window.GK_TG = null;
         var sp = wa && wa.initDataUnsafe && wa.initDataUnsafe.start_param;
         if (!pid && sp && sp.indexOf('p_') === 0) pid = sp.slice(2);
     } catch (e) {}
-    if (!pid) return;
-    var tries = 0;
-    (function waitAndOpen() {
-        tries++;
-        var ok = typeof findProduct === 'function' && typeof openProductDetail === 'function' &&
-                 typeof STATE !== 'undefined' && STATE.products && findProduct(pid);
-        if (ok) {
-            try { if (typeof showTab === 'function') showTab('store'); } catch (e) {}
-            try { openProductDetail(pid); } catch (e) { console.warn('Open product from link failed:', e); }
-            return;
+    // Facebook catalog / Messenger product links: https://goat-kids-store.web.app/#Cutie%20Dresses_096
+    function fromHash() {
+        var h = '';
+        try { h = decodeURIComponent((location.hash || '').slice(1)).trim(); } catch (e) { h = (location.hash || '').slice(1); }
+        return h;
+    }
+    // Find the product by ID, or by its name (what the Facebook feed puts after the #)
+    function resolve(key) {
+        if (typeof STATE === 'undefined' || !STATE.products || !STATE.products.length) return null;
+        if (typeof findProduct === 'function' && findProduct(key)) return key;
+        var k = key.toLowerCase();
+        for (var i = 0; i < STATE.products.length; i++) {
+            var q = STATE.products[i];
+            if (q && q.name && String(q.name).trim().toLowerCase() === k) return q.id;
         }
-        if (tries < 60) setTimeout(waitAndOpen, 500); // up to 30 seconds while products load
-    })();
+        return null;
+    }
+    function openFromLink(key) {
+        if (!key) return;
+        var tries = 0;
+        (function waitAndOpen() {
+            tries++;
+            var id = typeof openProductDetail === 'function' ? resolve(key) : null;
+            if (id) {
+                try { if (typeof showTab === 'function') showTab('store'); } catch (e) {}
+                try { openProductDetail(id); } catch (e) { console.warn('Open product from link failed:', e); }
+                return;
+            }
+            if (tries < 60) setTimeout(waitAndOpen, 500); // up to 30 seconds while products load
+        })();
+    }
+    openFromLink(pid || fromHash());
+    // a new product link tapped while the shop is already open
+    window.addEventListener('hashchange', function () { openFromLink(fromHash()); });
 })();
 </script>
 </body>
