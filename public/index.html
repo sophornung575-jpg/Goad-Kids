@@ -7023,7 +7023,8 @@ function sendToTelegram(order, callback) {
         var cart = document.getElementById('floatingCartBtn');
         var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         var cr = cart ? cart.getBoundingClientRect() : null;
-        var canFly = !reduce && cr && cr.width > 0 && cart.offsetParent !== null && typeof document.body.animate === 'function';
+        var cs = cart ? getComputedStyle(cart) : null;
+        var canFly = !reduce && cr && cr.width > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && typeof document.body.animate === 'function';
         if (!canFly) { updateCartBadge(); bumpCart(); return; }
         var sr = srcImg ? srcImg.getBoundingClientRect() : null;
         if (!sr || sr.width === 0) sr = { left: window.innerWidth / 2 - 60, top: window.innerHeight / 2 - 60, width: 120, height: 120 };
@@ -7032,6 +7033,7 @@ function sendToTelegram(order, callback) {
         var endX = cr.left + cr.width / 2 - size / 2, endY = cr.top + cr.height / 2 - size / 2;
         var dx = endX - startX, dy = endY - startY;
         var lift = Math.min(220, Math.abs(dx) * 0.35 + 120);
+        lift = Math.max(40, Math.min(lift, startY + dy * 0.25 - 10));
         var el;
         var src = (srcImg && (srcImg.currentSrc || srcImg.src)) || fallbackSrc;
         if (src) { el = document.createElement('img'); el.referrerPolicy = 'no-referrer'; el.src = src; }
