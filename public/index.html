@@ -1176,12 +1176,18 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                                 <span style="font-weight:600" id="pointsQrState">…</span>
                             </label>
                             <p style="font-size:0.8rem;color:var(--gray);margin-top:0.4rem">When ON, every confirmed sale with a phone number earns points, and receipts print a small QR. Scanning it opens the Goat Kids mini app in Telegram with the customer's points. When OFF, no points are earned and no QR prints. Applies to all stores and devices. Only the master account can change this.</p>
-                            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.6rem;margin-top:0.6rem">
-                                <div><small>Points per $1 spent</small><input type="number" id="ptsRate" class="form-control" min="0" step="0.5" value="1"></div>
-                                <div><small>Points needed for a voucher</small><input type="number" id="ptsVoucherPts" class="form-control" min="1" step="1" value="100"></div>
-                                <div><small>Voucher value ($)</small><input type="number" id="ptsVoucherVal" class="form-control" min="0" step="0.5" value="5"></div>
+                            <div style="margin-top:0.6rem;max-width:260px"><small>Coupons per $1 spent (0.1 = 1 coupon for every $10)</small><input type="number" id="ptsRate" class="form-control" min="0" step="0.05" value="0.1"></div>
+                            <div style="margin-top:0.7rem"><small style="font-weight:700">Rewards: coupons needed → dollars off</small>
+                                <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.3rem;flex-wrap:wrap"><span style="min-width:68px">Reward 1</span><input type="number" id="ptsT1c" class="form-control" min="1" step="1" value="20" style="width:90px"><span>coupons →  $</span><input type="number" id="ptsT1a" class="form-control" min="0.5" step="0.5" value="10" style="width:90px"></div>
+                                <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.3rem;flex-wrap:wrap"><span style="min-width:68px">Reward 2</span><input type="number" id="ptsT2c" class="form-control" min="1" step="1" value="40" style="width:90px"><span>coupons →  $</span><input type="number" id="ptsT2a" class="form-control" min="0.5" step="0.5" value="25" style="width:90px"></div>
+                                <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.3rem;flex-wrap:wrap"><span style="min-width:68px">Reward 3</span><input type="number" id="ptsT3c" class="form-control" min="1" step="1" value="60" style="width:90px"><span>coupons →  $</span><input type="number" id="ptsT3a" class="form-control" min="0.5" step="0.5" value="45" style="width:90px"></div>
                             </div>
-                            <button class="btn btn-primary btn-small" style="margin-top:0.6rem" onclick="savePointsRules()"><i class="fas fa-save"></i> Save points rules</button>
+                            <button class="btn btn-primary btn-small" style="margin-top:0.6rem" onclick="savePointsRules()"><i class="fas fa-save"></i> Save coupon rules</button>
+                            <div style="margin-top:0.9rem;padding:0.7rem;border:1px dashed var(--gray-light,#cbd5e0);border-radius:10px">
+                                <div style="font-weight:700" id="couponStartState">…</div>
+                                <p style="font-size:0.78rem;color:var(--gray);margin:0.3rem 0 0.5rem">Coupons count from the start day (the whole day counts). Set the rules above first, save, then press Start once.</p>
+                                <button class="btn btn-success btn-small" id="couponStartBtn" onclick="startCoupons()"><i class="fas fa-play"></i> Start coupons today</button>
+                            </div>
                         </div>
                         <!-- Store Info -->
                         <div class="admin-card">
@@ -8340,9 +8346,10 @@ function sendToTelegram(order, callback) {
     }
     // ── Master-only ON/OFF switch for the receipt points QR, saved in _admin_/receiptSettings ──
     var _gkPointsQrOn = true;
-    var _gkPointsRules = { rate: 1, voucherPoints: 100, voucherValue: 5 };
+    var GK_DEFAULT_TIERS = [{ coupons: 20, amount: 10 }, { coupons: 40, amount: 25 }, { coupons: 60, amount: 45 }];
+    var _gkPointsRules = { rate: 0.1, tiers: GK_DEFAULT_TIERS, start: '' };
     try { _gkPointsQrOn = localStorage.getItem('goatPointsQrOn') !== '0'; } catch (e) {}
-    try { var _pr = JSON.parse(localStorage.getItem('goatPointsRules') || 'null'); if (_pr) _gkPointsRules = _pr; } catch (e) {}
+    try { var _pr = JSON.parse(localStorage.getItem('goatPointsRules') || 'null'); if (_pr && _pr.tiers) _gkPointsRules = _pr; } catch (e) {}
     // phone → one key for every format (+855 93…, 093…, 93 …)
     function gkPhoneKey(ph) {
         var d = String(ph || '').replace(/\D/g, '');
@@ -8376,9 +8383,9 @@ function sendToTelegram(order, callback) {
         var box = document.getElementById('gkVoucherBox'); if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
         try { recalcCartTotals(); } catch (e) {}
     }
-    function gkVoucherUse(on) {
-        var d = window._gkVoucherLast;
-        STATE.loyaltyVoucher = on && d ? { phoneKey: d.phone, value: d.voucherValue, points: d.voucherPoints } : null;
+    function gkVoucherUse(on, idx) {
+        var d = window._gkVoucherLast, t = d && d.tiers ? d.tiers[idx] : null;
+        STATE.loyaltyVoucher = on && d && t ? { phoneKey: d.phone, value: t.amount, points: t.coupons } : null;
         gkVoucherRender(d);
         try { recalcCartTotals(); } catch (e) {}
     }
@@ -8386,16 +8393,19 @@ function sendToTelegram(order, callback) {
         var box = document.getElementById('gkVoucherBox'); if (!box) return;
         var KH = STATE.language === 'kh';
         if (!d || !d.enabled) { box.classList.add('hidden'); box.innerHTML = ''; return; }
-        var applied = STATE.loyaltyVoucher && STATE.loyaltyVoucher.phoneKey === d.phone;
-        var h = '<b>⭐ ' + d.points + (KH ? ' ពិន្ទុ' : ' points') + '</b>' + (d.linked ? ' · Telegram ✓' : '');
-        if (d.vouchers > 0) {
-            h += '<div style="margin-top:4px">' + (KH ? 'មានប័ណ្ណ $' + d.voucherValue + ' អាចប្រើបាន' : '$' + d.voucherValue + ' voucher available') + '</div>';
-            h += applied
-                ? '<button type="button" onclick="gkVoucherUse(false)" style="margin-top:6px;padding:6px 12px;border:none;border-radius:8px;background:#e2e8f0;font-weight:700;cursor:pointer">✓ ' + (KH ? 'បានប្រើប័ណ្ណ -$' : 'Voucher applied -$') + d.voucherValue + ' · ' + (KH ? 'ដកចេញ' : 'Remove') + '</button>'
-                : '<button type="button" onclick="gkVoucherUse(true)" style="margin-top:6px;padding:6px 12px;border:none;border-radius:8px;background:#d69e2e;color:#fff;font-weight:700;cursor:pointer">' + (KH ? 'ប្រើប័ណ្ណ -$' : 'Use voucher -$') + d.voucherValue + '</button>';
-        } else {
-            var left = d.voucherPoints - (d.points % d.voucherPoints);
-            h += '<div style="margin-top:4px;color:#718096">' + (KH ? 'ត្រូវការ ' + left + ' ពិន្ទុទៀត សម្រាប់ប័ណ្ណ $' + d.voucherValue : left + ' more points for a $' + d.voucherValue + ' voucher') + '</div>';
+        var cur = STATE.loyaltyVoucher && STATE.loyaltyVoucher.phoneKey === d.phone ? STATE.loyaltyVoucher : null;
+        var tiers = d.tiers || [], any = false;
+        var h = '<b>🎟 ' + d.points + (KH ? ' គូប៉ុង' : ' coupons') + '</b>' + (d.linked ? ' · Telegram ✓' : '');
+        tiers.forEach(function (t, i) {
+            if (d.points < t.coupons) return;
+            any = true;
+            var on = !!(cur && cur.points === t.coupons && cur.value === t.amount);
+            h += '<div style="margin-top:6px"><button type="button" onclick="gkVoucherUse(' + (on ? 'false' : 'true') + ',' + i + ')" style="padding:6px 12px;border:none;border-radius:8px;font-weight:700;cursor:pointer;' +
+                (on ? 'background:#e2e8f0' : 'background:#d69e2e;color:#fff') + '">' + (on ? '✓ ' : '') + (KH ? 'ប្រើប័ណ្ណ -$' : 'Use voucher -$') + t.amount + ' (' + t.coupons + (KH ? ' គូប៉ុង' : ' coupons') + ')' + (on ? ' · ' + (KH ? 'ដកចេញ' : 'Remove') : '') + '</button></div>';
+        });
+        if (!any) {
+            var nxt = tiers.filter(function (t) { return t.coupons > d.points; })[0];
+            if (nxt) h += '<div style="margin-top:4px;color:#718096">' + (KH ? 'ត្រូវការ ' + (nxt.coupons - d.points) + ' គូប៉ុងទៀត សម្រាប់ប័ណ្ណ $' + nxt.amount : (nxt.coupons - d.points) + ' more coupons for a $' + nxt.amount + ' voucher') + '</div>';
         }
         box.innerHTML = h; box.classList.remove('hidden');
     }
@@ -8426,14 +8436,45 @@ function sendToTelegram(order, callback) {
                 var sd = snap.exists ? snap.data() : {};
                 _gkPointsQrOn = sd.pointsQr !== false;
                 _gkPointsRules = {
-                    rate: isFinite(sd.pointsPerDollar) ? Number(sd.pointsPerDollar) : 1,
-                    voucherPoints: sd.voucherPoints > 0 ? Number(sd.voucherPoints) : 100,
-                    voucherValue: isFinite(sd.voucherValue) ? Number(sd.voucherValue) : 5
+                    rate: isFinite(sd.pointsPerDollar) ? Number(sd.pointsPerDollar) : 0.1,
+                    tiers: gkCleanTiers(sd.tiers),
+                    start: /^\d{4}-\d{2}-\d{2}$/.test(sd.couponStart || '') ? sd.couponStart : ''
                 };
                 try { localStorage.setItem('goatPointsQrOn', _gkPointsQrOn ? '1' : '0'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
             }
         } catch (e) { console.warn('Points QR setting not read, using last known:', e && e.message); }
         return _gkPointsQrOn;
+    }
+    function gkCleanTiers(t) {
+        var a = Array.isArray(t) ? t.map(function (x) { return { coupons: Math.round(Number(x && x.coupons)), amount: Number(x && x.amount) }; })
+            .filter(function (x) { return x.coupons >= 1 && x.amount > 0; }) : [];
+        if (!a.length) a = GK_DEFAULT_TIERS.map(function (x) { return { coupons: x.coupons, amount: x.amount }; });
+        return a.sort(function (x, y) { return x.coupons - y.coupons; });
+    }
+    function gkTodayPP() { return new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10); } // today's date in Phnom Penh
+    function _couponStartLabel() {
+        var el = document.getElementById('couponStartState'), b = document.getElementById('couponStartBtn');
+        var st = _gkPointsRules.start, today = gkTodayPP();
+        if (el) {
+            if (!st) { el.textContent = 'NOT STARTED — coupons are not counted yet'; el.style.color = 'var(--danger)'; }
+            else if (st > today) { el.textContent = 'Starts on ' + st; el.style.color = 'var(--warning,#b7791f)'; }
+            else { el.textContent = 'RUNNING since ' + st + ' (the whole start day counted)'; el.style.color = 'var(--success)'; }
+        }
+        if (b) b.style.display = st ? 'none' : '';
+    }
+    async function startCoupons() {
+        if (!isMasterUser()) { showToast('Only the master account can change this', 'error'); return; }
+        if (_gkPointsRules.start) { showToast('Coupons already started on ' + _gkPointsRules.start, 'error'); return; }
+        var today = gkTodayPP();
+        if (!confirm('Start coupons today (' + today + ')?\n\nAll sales from today count, including the ones already made today. Make sure the rules above are saved.')) return;
+        try {
+            await db.collection('_admin_').doc('receiptSettings').set({ couponStart: today, pointsQr: true, updatedAt: Date.now() }, { merge: true });
+            _gkPointsRules.start = today; _gkPointsQrOn = true;
+            try { localStorage.setItem('goatPointsQrOn', '1'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
+            var t = document.getElementById('pointsQrToggle'); if (t) t.checked = true;
+            _pointsQrLabel(true); _couponStartLabel();
+            showToast('Coupons started: ' + today, 'success');
+        } catch (e) { showToast('Could not start: ' + (e && e.message), 'error'); }
     }
     function _pointsQrLabel(on) {
         var el = document.getElementById('pointsQrState');
@@ -8448,18 +8489,24 @@ function sendToTelegram(order, callback) {
         var t = document.getElementById('pointsQrToggle'); if (t) t.checked = on;
         _pointsQrLabel(on);
         var setv = function(id, v){ var el = document.getElementById(id); if (el) el.value = v; };
-        setv('ptsRate', _gkPointsRules.rate); setv('ptsVoucherPts', _gkPointsRules.voucherPoints); setv('ptsVoucherVal', _gkPointsRules.voucherValue);
+        setv('ptsRate', _gkPointsRules.rate);
+        (_gkPointsRules.tiers || []).slice(0, 3).forEach(function (t, i) { setv('ptsT' + (i + 1) + 'c', t.coupons); setv('ptsT' + (i + 1) + 'a', t.amount); });
+        _couponStartLabel();
     }
     async function savePointsRules() {
         if (!isMasterUser()) { showToast('Only the master account can change this', 'error'); return; }
         var num = function(id){ var v = parseFloat((document.getElementById(id) || {}).value); return isFinite(v) ? v : NaN; };
-        var r = { pointsPerDollar: num('ptsRate'), voucherPoints: Math.round(num('ptsVoucherPts')), voucherValue: num('ptsVoucherVal') };
-        if (!(r.pointsPerDollar >= 0) || !(r.voucherPoints >= 1) || !(r.voucherValue >= 0)) { showToast('Please enter valid numbers', 'error'); return; }
+        var tiers = [1, 2, 3].map(function (i) { return { coupons: Math.round(num('ptsT' + i + 'c')), amount: num('ptsT' + i + 'a') }; });
+        var rate = num('ptsRate');
+        var bad = !(rate >= 0) || tiers.some(function (t) { return !(t.coupons >= 1) || !(t.amount > 0); }) ||
+            !(tiers[0].coupons < tiers[1].coupons && tiers[1].coupons < tiers[2].coupons) || !(tiers[0].amount < tiers[1].amount && tiers[1].amount < tiers[2].amount);
+        if (bad) { showToast('Please check the numbers: each reward needs more coupons and more dollars than the one before', 'error'); return; }
+        var r = { pointsPerDollar: rate, tiers: tiers, voucherPoints: tiers[0].coupons, voucherValue: tiers[0].amount };
         try {
             await db.collection('_admin_').doc('receiptSettings').set(Object.assign({ updatedAt: Date.now() }, r), { merge: true });
-            _gkPointsRules = { rate: r.pointsPerDollar, voucherPoints: r.voucherPoints, voucherValue: r.voucherValue };
+            _gkPointsRules = { rate: rate, tiers: tiers, start: _gkPointsRules.start || '' };
             try { localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
-            showToast('Points rules saved', 'success');
+            showToast('Coupon rules saved', 'success');
         } catch (e) { showToast('Could not save: ' + (e && e.message), 'error'); }
     }
     async function setPointsQrEnabled(on) {
@@ -18022,12 +18069,18 @@ window.GK_TG = null;
     }
 
     // Khmer poster-style coupon tickets. Coupons = the customer's points from loyaltyApi (set the earn rate in master Settings).
-    var GK_TIERS = [
-        {n:20, amt:10, tag:'រង្វាន់ទី 1', c2:'#1D9E75', c3:'#085041', c:'#0F6E56', sh:'#04342C', tg:'#FAC775', tt:'#412402', lt:'#E1F5EE', ds:'#9FE1CB'},
-        {n:40, amt:25, tag:'រង្វាន់ទី 2', c2:'#EF9F27', c3:'#854F0B', c:'#BA7517', sh:'#412402', tg:'#412402', tt:'#FAC775', lt:'#FAEEDA', ds:'#FAC775'},
-        {n:60, amt:45, tag:'រង្វាន់ទី 3 · ពិសេស', c2:'#7F77DD', c3:'#3C3489', c:'#534AB7', sh:'#26215C', tg:'#FAC775', tt:'#412402', lt:'#EEEDFE', ds:'#AFA9EC'}
+    var GK_PALETTE = [
+        {c2:'#1D9E75', c3:'#085041', c:'#0F6E56', sh:'#04342C', tg:'#FAC775', tt:'#412402', lt:'#E1F5EE', ds:'#9FE1CB'},
+        {c2:'#EF9F27', c3:'#854F0B', c:'#BA7517', sh:'#412402', tg:'#412402', tt:'#FAC775', lt:'#FAEEDA', ds:'#FAC775'},
+        {c2:'#7F77DD', c3:'#3C3489', c:'#534AB7', sh:'#26215C', tg:'#FAC775', tt:'#412402', lt:'#EEEDFE', ds:'#AFA9EC'}
     ];
-    function gkCouponHtml(n) {
+    var GK_DEFAULT_TIERS_P = [{ coupons: 20, amount: 10 }, { coupons: 40, amount: 25 }, { coupons: 60, amount: 45 }];
+    function gkCouponHtml(n, tiersIn) {
+        var src = (tiersIn && tiersIn.length ? tiersIn : GK_DEFAULT_TIERS_P);
+        var GK_TIERS = src.map(function (x, k) {
+            var p = GK_PALETTE[k % GK_PALETTE.length];
+            return Object.assign({ n: x.coupons, amt: x.amount, tag: 'រង្វាន់ទី ' + (k + 1) + (k === src.length - 1 && src.length > 1 ? ' · ពិសេស' : '') }, p);
+        });
         var next = null, i;
         for (i = 0; i < GK_TIERS.length; i++) { if (n < GK_TIERS[i].n) { next = GK_TIERS[i]; break; } }
         var h = '<div class="gkc-top" style="margin-top:14px;text-align:left"><div><small>គូប៉ុងរបស់ខ្ញុំ</small><div class="gkc-count">' + n + '</div></div><div style="flex:1">';
@@ -18076,7 +18129,7 @@ window.GK_TG = null;
                 var pts = Number(d.points) || 0;
                 if (action === 'link' && d.earnedNow > 0)
                     html += '<div style="margin-top:12px;display:inline-block;background:#c6f6d5;color:#276749;border-radius:20px;padding:5px 14px;font-weight:700">+' + d.earnedNow + ' ' + L('coupons from this receipt', 'គូប៉ុងពីវិក្កយបត្រនេះ') + '</div>';
-                html += gkCouponHtml(pts);
+                html += gkCouponHtml(pts, d.tiers);
             }
             html += btn('gkPtsShop', L('🛍 Shop now', '🛍 ទិញទំនិញឥឡូវនេះ'), '#d69e2e');
             show(html); wire();
