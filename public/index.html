@@ -4863,6 +4863,10 @@ function sendToTelegram(order, callback) {
                 else { oo.status = 'pending'; fbPending.push(oo); }
                 continue;
             }
+            // Old finished orders are moved to archivedOrders and removed from the live list: never bring those back as pending
+            var arch = null;
+            try { arch = await db.collection('archivedOrders').doc(o.orderId).get(); } catch (e) { arch = null; }
+            if (arch && arch.exists && ((arch.data() || {}).status || '') !== 'pending') continue;
             fbPending.push(o);
             if (canWrite && readOk) ref.set(o).catch(function (e) { console.warn('Order sync failed:', e); });
         }
