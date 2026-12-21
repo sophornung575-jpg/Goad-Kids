@@ -4847,6 +4847,26 @@ function sendToTelegram(order, callback) {
 
     // Orders page "Refresh" button: reload pending + recent orders from Firebase
     // without reloading the whole page (same two bounded queries as loadData).
+    // A pending order that is only in this device's saved list (not in the lists just loaded from Firebase):
+    //   - already in Firebase with another status (rejected/confirmed long ago)  -> use Firebase's version, drop it from pending
+    //   - not in Firebase at all (made offline)                                   -> keep it pending (and upload it when canWrite)
+    async function gkResolveLocalPending(fbPending, fbConfirmed, canWrite) {
+        var known = {};
+        fbPending.concat(fbConfirmed).forEach(function (o) { known[o.orderId] = 1; });
+        var local = (STATE.pendingOrders || []).filter(function (o) { return o && o.status === 'pending' && !known[o.orderId]; });
+        for (var i = 0; i < local.length; i++) {
+            var o = local[i], ref = db.collection('stores').doc(STATE.storeId).collection('orders').doc(o.orderId), snap = null, readOk = true;
+            try { snap = await ref.get(); } catch (e) { readOk = false; }
+            if (snap && snap.exists) {
+                var dt = snap.data() || {}, oo = Object.assign({}, dt, { orderId: snap.id });
+                if (dt.status === 'confirmed' || dt.status === 'refunded' || dt.status === 'partial_refund' || dt.status === 'rejected') fbConfirmed.push(oo);
+                else { oo.status = 'pending'; fbPending.push(oo); }
+                continue;
+            }
+            fbPending.push(o);
+            if (canWrite && readOk) ref.set(o).catch(function (e) { console.warn('Order sync failed:', e); });
+        }
+    }
     var _refreshingOrders = false;
     async function refreshOrders() {
         if (_refreshingOrders) return;
@@ -4870,10 +4890,8 @@ function sendToTelegram(order, callback) {
                 if (dt.status === 'confirmed' || dt.status === 'refunded' || dt.status === 'partial_refund' || dt.status === 'rejected') fbConfirmed.push(o);
                 else { o.status = 'pending'; fbPending.push(o); }
             });
-            // Keep pending orders made on this device that haven't reached Firebase yet
-            var have = {};
-            fbPending.concat(fbConfirmed).forEach(function(o) { have[o.orderId] = 1; });
-            (STATE.pendingOrders || []).forEach(function(o) { if (!have[o.orderId] && o.status === 'pending') fbPending.push(o); });
+            // Keep pending orders made on this device that haven't reached Firebase yet (but trust Firebase if the order is already there)
+            await gkResolveLocalPending(fbPending, fbConfirmed, false);
             var before = (STATE.pendingOrders || []).length;
             STATE.pendingOrders = fbPending;
             STATE.confirmedOrders = fbConfirmed;
@@ -4974,14 +4992,9 @@ function sendToTelegram(order, callback) {
                     fbPending.push(o);
                 }
             });
-            var fbIds = fbPending.concat(fbConfirmed).map(function(o){ return o.orderId; });
-            STATE.pendingOrders.forEach(function(o) {
-                if (fbIds.indexOf(o.orderId) === -1 && o.status === 'pending') {
-                    fbPending.push(o);
-                    db.collection('stores').doc(STATE.storeId).collection('orders').doc(o.orderId).set(o)
-                        .catch(function(e){ console.warn('Order sync failed:', e); });
-                }
-            });
+            // Local pending orders missing from these two lists: check Firebase first. An old order that was
+            // already rejected/confirmed (older than the newest 150) must NOT be re-saved as pending.
+            await gkResolveLocalPending(fbPending, fbConfirmed, true);
             STATE.pendingOrders = fbPending;
             STATE.confirmedOrders = fbConfirmed;
             saveOrders();
