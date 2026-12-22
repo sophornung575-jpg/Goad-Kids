@@ -1845,7 +1845,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
     </div>
 
     <!-- REFUND MODAL -->
-    <div class="modal-overlay" id="refundModal" onclick="if(event.target===this)closeRefundModal()">
+    <div class="modal-overlay" id="refundModal" style="z-index:1100" onclick="if(event.target===this)closeRefundModal()">
         <div class="modal" style="max-width:480px;width:94%;max-height:90vh;overflow-y:auto" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 style="margin:0;color:var(--danger)">↩️ Process Refund</h3>
@@ -3023,7 +3023,11 @@ function sendToTelegram(order, callback) {
             var chunk = overflow.slice(i, i + CHUNK);
             try {
                 var archiveBatch = db.batch();
-                chunk.forEach(function(o){
+                // A device holding an old copy must not overwrite an archived order that was refunded since
+                var have = await Promise.all(chunk.map(function(o){ return db.collection('archivedOrders').doc(o.orderId).get(); }));
+                chunk.forEach(function(o, k){
+                    var ex = have[k].exists ? (have[k].data() || {}) : null;
+                    if (ex && (Number(ex.refundAmount) || 0) > (Number(o.refundAmount) || 0)) return;
                     archiveBatch.set(db.collection('archivedOrders').doc(o.orderId), Object.assign({}, o, { archivedAt: Date.now(), storeId: STATE.storeId }));
                 });
                 await archiveBatch.commit();
@@ -8358,7 +8362,7 @@ function sendToTelegram(order, callback) {
                 '<div class="oc-head"><div class="oc-id">' + statusIcon + ' ' + escHtml(o.orderId) + statusLabel + '<br><span style="font-weight:400;color:var(--gray)">' + escHtml(o.orderDate||o.confirmedAt||'') + '</span></div><div class="oc-total">$' + (o.total||0).toFixed(2) + discBadge2 + '</div></div>' +
                 '<div class="oc-info">👤 ' + escHtml(o.customerName||'N/A') + ' · 📞 ' + escHtml(o.customerPhone||'') + ' · ' + (o.paymentMethod === 'qr' ? '📱 ' + t('qrCode') : '💵 ' + t('cash')) + '</div>' +
                 '<div class="oc-items">' + escHtml(itemsSummary) + '</div>' + issueHtml +
-                (((ok || isPartialRefund) && !o._archivedStub) ? '<div class="oc-actions"><button class="btn btn-receipt" onclick="printReceipt(\'' + o.orderId + '\')"><i class="fas fa-print"></i> ' + t('printBill') + '</button><button class="btn btn-danger" onclick="refundOrder(\'' + o.orderId + '\')"><i class="fas fa-undo"></i> ' + (isPartialRefund ? t('moreRefund') : t('refund')) + '</button>' + problemBtn + resolveBtn + '</div>' : (resolveBtn ? '<div class="oc-actions">' + resolveBtn + '</div>' : '')) +
+                (((ok || isPartialRefund) && !o._archivedStub) ? '<div class="oc-actions"><button class="btn btn-receipt" onclick="printReceipt(\'' + o.orderId + '\')"><i class="fas fa-print"></i> ' + t('printBill') + '</button><button class="btn btn-danger" onclick="refundOrder(\'' + o.orderId + '\')"><i class="fas fa-undo"></i> ' + (isPartialRefund ? t('moreRefund') : t('refund')) + '</button>' + problemBtn + resolveBtn + '</div>' : (resolveBtn ? '<div class="oc-actions">' + ((ok || isPartialRefund) ? '<button class="btn btn-danger" onclick="refundOrder(\'' + o.orderId + '\')"><i class="fas fa-undo"></i> ' + (isPartialRefund ? t('moreRefund') : t('refund')) + '</button>' : '') + resolveBtn + '</div>' : '')) +
                 '</div>';
         }
         c.innerHTML = h;
@@ -11822,9 +11826,27 @@ function sendToTelegram(order, callback) {
                 order = STATE.confirmedOrders[i]; idx = i; break;
             }
         }
-        if (!order) { showToast('Order not found or already refunded', 'error'); return; }
+        if (!order) { refundArchivedOrder(oid); return; }
+        _openRefundFor(order, idx, false);
+    }
+
+    // Older orders live in archivedOrders (History keeps only the newest 50). Always refund from the server's current copy.
+    async function refundArchivedOrder(oid) {
+        if (!db || !STATE.firebaseOnline) { showToast('Offline — cannot refund an archived order', 'error'); return; }
+        var sid = STATE.storeId, snap;
+        try { snap = await db.collection('archivedOrders').doc(oid).get(); }
+        catch (e) { showToast('Could not open the archived order: ' + e.message, 'error'); return; }
+        if (sid !== STATE.storeId) return;
+        var o = snap.exists ? Object.assign({}, snap.data(), { orderId: snap.id }) : null;
+        if (!o || (o.status !== 'confirmed' && o.status !== 'partial_refund') || !(o.cart || []).length) { showToast('Order not found or already refunded', 'error'); return; }
+        if ((o.storeId || 'GOAT-1979') !== sid) { showToast('This order belongs to another store', 'error'); return; }
+        _openRefundFor(o, -1, true);
+    }
+
+    function _openRefundFor(order, idx, archived) {
         _refundState.order = order;
         _refundState.idx = idx;
+        _refundState.archived = archived;
 
         // Populate order info
         document.getElementById('refundOrderInfo').innerHTML =
@@ -12062,9 +12084,33 @@ function sendToTelegram(order, callback) {
         order.refundAmount = (order.refundAmount || 0) + refundAmount; // accumulate if multiple refunds
         order.refundReason = reason;
 
+        // Archived order: save the order and the refund record together, and only if nobody refunded it meanwhile.
+        // This happens BEFORE stock goes back, so a failed save changes nothing.
+        var fromArchive = !!_refundState.archived;
+        if (fromArchive) {
+            try {
+                var arRef = db.collection('archivedOrders').doc(order.orderId);
+                var rfRef = db.collection('stores').doc(STATE.storeId).collection('refunds').doc(refundRecord.refundId);
+                var before = refundRecord.originalOrder;
+                await db.runTransaction(async function(tx) {
+                    var cur = await tx.get(arRef), c = cur.exists ? cur.data() : null;
+                    if (!c || c.status !== before.status || (Number(c.refundAmount) || 0) !== (Number(before.refundAmount) || 0)) throw new Error('this order was already changed on another device');
+                    tx.set(arRef, JSON.parse(JSON.stringify(order)), { merge: true });
+                    tx.set(rfRef, JSON.parse(JSON.stringify(refundRecord)));
+                });
+            } catch (ae) {
+                console.error('[REFUND] archived order not saved:', ae);
+                closeRefundModal();
+                showToast('Refund NOT saved: ' + ae.message + '. Stock was not changed.', 'error');
+                return;
+            }
+            for (var ai = 0; ai < _archiveOrders.length; ai++) if (_archiveOrders[ai].orderId === order.orderId) _archiveOrders[ai] = order;
+            _archiveFilteredOrders = _archiveFilteredOrders.map(function(x){ return x.orderId === order.orderId ? order : x; });
+        }
+
         STATE.refundedOrders.push(refundRecord);
         // Remove from confirmed only if fully refunded
-        if (order.cart.length === 0) {
+        if (!fromArchive && order.cart.length === 0) {
             STATE.confirmedOrders.splice(idx, 1);
         }
 
@@ -12074,10 +12120,12 @@ function sendToTelegram(order, callback) {
         // Save to Firebase
         if (db) {
             var storeRef = db.collection('stores').doc(STATE.storeId);
+            if (!fromArchive) {
             storeRef.collection('refunds').doc(refundRecord.refundId).set(refundRecord)
                 .catch(function(e){ console.warn('Refund Firebase save failed:', e.message); });
             storeRef.collection('orders').doc(order.orderId).set(order, { merge: true })
                 .catch(function(e){ console.warn('Order refund update failed:', e.message); });
+            }
         // Restore stock in Firebase — one TRANSACTION per product, all its sizes together.
         // Before: each refunded line ran in parallel, so two sizes of the SAME product both
         // read the same sizes array and the later save wiped the earlier one — only one size
@@ -12136,6 +12184,7 @@ function sendToTelegram(order, callback) {
 
         closeRefundModal();
         renderPending(); renderHistory(); renderRefunds(); renderProducts(); renderInventory(); updateAdminBadges(); renderReports();
+        if (fromArchive && document.getElementById('archiveViewerModal').classList.contains('active')) renderArchivePage();
         showToast('✅ Refund processed! $' + refundAmount.toFixed(2) + ' — Stock restored for ' + refundItems.length + ' item(s). Tap Print Receipt to print.', 'success');
 
         // Telegram notification
@@ -12394,7 +12443,8 @@ function sendToTelegram(order, callback) {
         var h = '';
         pageItems.forEach(function(o) {
             var statusColor = o.status === 'confirmed' ? 'var(--success)' : o.status === 'refunded' ? 'var(--warning)' : 'var(--danger)';
-            var statusIcon = o.status === 'confirmed' ? '✅' : o.status === 'refunded' ? '↩️' : '❌';
+            var statusIcon = o.status === 'confirmed' ? '✅' : (o.status === 'refunded' || o.status === 'partial_refund') ? '↩️' : '❌';
+            var canRefund = (o.status === 'confirmed' || o.status === 'partial_refund') && (o.cart||[]).length > 0;
             var itemSummary = (o.cart||[]).slice(0,3).map(function(it){
                 return it.quantity + '× ' + it.name + ' (' + (it.size||'') + ')';
             }).join(', ');
@@ -12411,6 +12461,7 @@ function sendToTelegram(order, callback) {
                 '<div style="font-size:0.78rem;color:var(--gray-dark)">👤 ' + hl(o.customerName||'') + ' · 📞 ' + hl(o.customerPhone||'') +
                 (o.customerCity ? ' · 📍 ' + hl(o.customerCity) : '') + '</div>' +
                 '<div style="font-size:0.75rem;color:var(--gray);margin-top:2px">' + hl(itemSummary) + '</div>' +
+                (canRefund ? '<div style="text-align:right;margin-top:4px"><button class="btn btn-danger btn-small" onclick="refundArchivedOrder(\'' + escHtml(o.orderId) + '\')"><i class="fas fa-undo"></i> ' + (o.status === 'partial_refund' ? t('moreRefund') : t('refund')) + '</button></div>' : '') +
                 '</div>';
         });
 
