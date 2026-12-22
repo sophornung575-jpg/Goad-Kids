@@ -12409,6 +12409,31 @@ function sendToTelegram(order, callback) {
         if (listEl) listEl.scrollTop = 0;
     }
 
+    // Full details of one archived order, shown when staff tap "+6 more" or "Details"
+    var _archiveOpen = {};
+    function toggleArchiveDetails(oid) { _archiveOpen[oid] = !_archiveOpen[oid]; renderArchivePage(); }
+    function archiveDetailsHtml(o, hl) {
+        function row(l, v) { return '<div style="display:flex;justify-content:space-between;gap:8px"><span>' + l + '</span><b>' + v + '</b></div>'; }
+        var h = '<div style="background:var(--light);border-radius:8px;padding:8px;margin-top:6px;font-size:0.8rem">';
+        (o.cart || []).forEach(function(it) {
+            var price = Number(it.price) || 0, qty = Number(it.quantity) || 0, disc = Number(it.discountAmt) || 0;
+            h += '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--gray-light)">' +
+                (it.image ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + escHtml(it.image) + '" style="width:42px;height:42px;object-fit:cover;border-radius:6px;flex-shrink:0">' : '') +
+                '<div style="flex:1;min-width:0"><div style="font-weight:600">' + hl(it.name || '') + '</div>' +
+                '<div style="color:var(--gray-dark);font-size:0.75rem">Size: ' + escHtml(it.size || '-') + ' · ' + qty + ' × $' + price.toFixed(2) + (disc > 0 ? ' · -$' + disc.toFixed(2) : '') + '</div></div>' +
+                '<b style="flex-shrink:0">$' + Math.max(0, price * qty - disc).toFixed(2) + '</b></div>';
+        });
+        h += '<div style="padding-top:6px">';
+        if (o.customerAddress) h += '<div>🏠 ' + hl(o.customerAddress) + '</div>';
+        if (o.shippingMethod) h += '<div>🚚 ' + escHtml(o.shippingMethod) + '</div>';
+        if (o.rejectionReason) h += '<div>📝 ' + escHtml(o.rejectionReason) + '</div>';
+        if (o.refundReason) h += '<div>📝 ' + escHtml(o.refundReason) + '</div>';
+        if (Number(o.shipping) > 0) h += row('Delivery fee', '$' + Number(o.shipping).toFixed(2));
+        if (Number(o.voucherDiscount) > 0) h += row('Coupon voucher', '-$' + Number(o.voucherDiscount).toFixed(2));
+        if (Number(o.refundAmount) > 0) h += row('Already refunded', '-$' + Number(o.refundAmount).toFixed(2));
+        return h + row('Total', '$' + (Number(o.total) || 0).toFixed(2)) + '</div></div>';
+    }
+
     function renderArchivePage() {
         var listEl = document.getElementById('archiveOrdersList');
         var infoEl = document.getElementById('archiveResultInfo');
@@ -12448,7 +12473,8 @@ function sendToTelegram(order, callback) {
             var itemSummary = (o.cart||[]).slice(0,3).map(function(it){
                 return it.quantity + '× ' + it.name + ' (' + (it.size||'') + ')';
             }).join(', ');
-            if ((o.cart||[]).length > 3) itemSummary += ' +' + ((o.cart||[]).length-3) + ' more';
+            var moreCount = Math.max(0, (o.cart||[]).length - 3), isOpen = !!_archiveOpen[o.orderId];
+            var togAttr = ' onclick="toggleArchiveDetails(\'' + escHtml(o.orderId) + '\')"';
 
             h += '<div style="padding:8px 0;border-bottom:1px solid var(--gray-light)">' +
                 '<div style="display:flex;justify-content:space-between;align-items:flex-start">' +
@@ -12460,8 +12486,10 @@ function sendToTelegram(order, callback) {
                 '</div>' +
                 '<div style="font-size:0.78rem;color:var(--gray-dark)">👤 ' + hl(o.customerName||'') + ' · 📞 ' + hl(o.customerPhone||'') +
                 (o.customerCity ? ' · 📍 ' + hl(o.customerCity) : '') + '</div>' +
-                '<div style="font-size:0.75rem;color:var(--gray);margin-top:2px">' + hl(itemSummary) + '</div>' +
-                (canRefund ? '<div style="text-align:right;margin-top:4px"><button class="btn btn-danger btn-small" onclick="refundArchivedOrder(\'' + escHtml(o.orderId) + '\')"><i class="fas fa-undo"></i> ' + (o.status === 'partial_refund' ? t('moreRefund') : t('refund')) + '</button></div>' : '') +
+                '<div style="font-size:0.75rem;color:var(--gray);margin-top:2px;cursor:pointer"' + togAttr + '>' + hl(itemSummary) + (moreCount && !isOpen ? ' <b style="color:var(--primary);text-decoration:underline">+' + moreCount + ' more</b>' : '') + '</div>' +
+                (isOpen ? archiveDetailsHtml(o, hl) : '') +
+                '<div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px"><button class="btn btn-outline btn-small"' + togAttr + '><i class="fas fa-' + (isOpen ? 'chevron-up' : 'list') + '"></i> ' + (isOpen ? 'Hide' : 'Details') + '</button>' +
+                (canRefund ? '<button class="btn btn-danger btn-small" onclick="refundArchivedOrder(\'' + escHtml(o.orderId) + '\')"><i class="fas fa-undo"></i> ' + (o.status === 'partial_refund' ? t('moreRefund') : t('refund')) + '</button>' : '') + '</div>' +
                 '</div>';
         });
 
