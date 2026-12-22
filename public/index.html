@@ -4874,6 +4874,32 @@ function sendToTelegram(order, callback) {
             if (canWrite && readOk) ref.set(o).catch(function (e) { console.warn('Order sync failed:', e); });
         }
     }
+    // True when this order was already finished (rejected/confirmed/refunded) and moved to archivedOrders for the same store.
+    async function gkFinishedInArchive(o) {
+        try {
+            var a = await db.collection('archivedOrders').doc(o.orderId).get();
+            if (!a.exists) return false;
+            var d = a.data() || {};
+            if (d.storeId && d.storeId !== STATE.storeId) return false;
+            return ['rejected', 'confirmed', 'refunded', 'partial_refund'].indexOf(d.status) !== -1;
+        } catch (e) { return false; }
+    }
+    // A device still running an old copy of the app can put a finished order back into the live list as pending.
+    // Pending orders older than 1 day are compared with the archive; leftovers are hidden and removed from the live list.
+    // The archived record itself is never touched.
+    async function gkDropGhostPending(list) {
+        var sid = STATE.storeId, cutoff = Date.now() - 86400000;
+        var ghost = await Promise.all(list.map(function (o) {
+            var t = Number(o.timestamp) || Number(String(o.orderId || '').replace(/^ORD-/, '')) || 0;
+            return (t && t < cutoff) ? gkFinishedInArchive(o) : false;
+        }));
+        return list.filter(function (o, i) {
+            if (!ghost[i]) return true;
+            db.collection('stores').doc(sid).collection('orders').doc(o.orderId).delete()
+                .catch(function (e) { console.warn('Leftover pending order not removed:', o.orderId, e.message); });
+            return false;
+        });
+    }
     var _refreshingOrders = false;
     async function refreshOrders() {
         if (_refreshingOrders) return;
@@ -4899,6 +4925,7 @@ function sendToTelegram(order, callback) {
             });
             // Keep pending orders made on this device that haven't reached Firebase yet (but trust Firebase if the order is already there)
             await gkResolveLocalPending(fbPending, fbConfirmed, false);
+            fbPending = await gkDropGhostPending(fbPending);
             var before = (STATE.pendingOrders || []).length;
             STATE.pendingOrders = fbPending;
             STATE.confirmedOrders = fbConfirmed;
@@ -5002,6 +5029,7 @@ function sendToTelegram(order, callback) {
             // Local pending orders missing from these two lists: check Firebase first. An old order that was
             // already rejected/confirmed (older than the newest 150) must NOT be re-saved as pending.
             await gkResolveLocalPending(fbPending, fbConfirmed, true);
+            fbPending = await gkDropGhostPending(fbPending);
             STATE.pendingOrders = fbPending;
             STATE.confirmedOrders = fbConfirmed;
             saveOrders();
@@ -5148,6 +5176,7 @@ function sendToTelegram(order, callback) {
                 if (!all[j] || !all[j].orderId) continue;
                 var oRef = db.collection('stores').doc(STATE.storeId).collection('orders').doc(all[j].orderId);
                 if ((await oRef.get()).exists) continue;
+                if (all[j].status === 'pending' && await gkFinishedInArchive(all[j])) continue; // finished long ago: don't bring it back
                 await oRef.set(Object.assign({}, all[j], { updatedAt: new Date().toISOString() }), { merge: true });
             }
             // Pick up the live stock so this device stops showing old numbers.
@@ -7372,8 +7401,8 @@ function sendToTelegram(order, callback) {
 
         if (db) {
             db.collection('stores').doc(STATE.storeId).collection('orders').doc(oid)
-                .set(order, { merge: true })
-                .catch(function(e){ console.error('[REJECT] Firebase save failed:', e.message); });
+                .set(JSON.parse(JSON.stringify(order)), { merge: true }) // plain copy: an empty field can't block the save
+                .catch(function(e){ console.error('[REJECT] Firebase save failed:', e.message); showToast('Reject NOT saved to the server: ' + e.message, 'error'); });
         }
 
         renderPending(); renderHistory(); updateAdminBadges();
