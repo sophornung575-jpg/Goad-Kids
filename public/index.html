@@ -250,6 +250,7 @@
         .product-main-image{width:100%;height:100%;object-fit:cover;transition:transform 0.5s ease}
         .product-image-container:hover .product-main-image{transform:scale(1.15)}
         .product-badge{position:absolute;top:0.75rem;right:0.75rem;padding:0.3rem 0.8rem;border-radius:2rem;font-size:0.75rem;font-weight:600;color:#fff;z-index:3}
+        .cpn-drop summary{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none;min-height:40px}.cpn-drop summary::-webkit-details-marker{display:none}.cpn-drop summary small{display:block;margin-top:2px}.cpn-drop summary i{color:#718096;transition:transform .15s}.cpn-drop[open] summary i{transform:rotate(180deg)}
         .cpn-cat{display:flex;align-items:center;justify-content:space-between;width:100%;background:none;border:none;border-bottom:1px solid #edf2f7;padding:0.65rem 0.2rem;font:inherit;font-weight:600;color:inherit;cursor:pointer;text-align:left}.cpn-cat i{display:block;flex:none;width:44px;height:24px;border-radius:12px;background:#cbd5e0;position:relative;transition:background .15s}.cpn-cat i:after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}.cpn-cat.on i{background:#48bb78}.cpn-cat.on i:after{left:23px}
         .badge-coupon{background:#d69e2e}.cart-coupon{font-size:0.7rem;background:#fefcbf;color:#975a16;border-radius:4px;padding:1px 5px;font-weight:700}
         .price-old{text-decoration:line-through;color:#a0aec0;font-weight:500;font-size:0.8em;margin-right:6px}.price-promo{color:#e53e3e}.promo-off{display:inline-block;font-size:0.62em;font-weight:700;color:#fff;background:#e53e3e;border-radius:4px;padding:1px 5px;margin-left:5px;vertical-align:middle}.badge-promo{background:#e53e3e}.badge-new{background:var(--success)}.badge-sale{background:var(--secondary)}.badge-low{background:var(--warning);color:var(--dark)}
@@ -1189,9 +1190,11 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                             </div>
                             <button class="btn btn-primary btn-small" style="margin-top:0.8rem" onclick="savePointsRules()"><i class="fas fa-save"></i> Save coupon rules</button>
                             <div style="margin-top:0.9rem;padding:0.7rem;border:1px solid var(--gray-light,#cbd5e0);border-radius:10px">
-                                <b>🎟 Which categories give coupons?</b>
-                                <small style="display:block;color:var(--gray)">Saved when you tap. An item with a discount gives no coupon, even in a green category.</small>
-                                <div id="couponCatList" style="margin-top:0.4rem"></div>
+                                <details id="couponCatBox" class="cpn-drop">
+                                    <summary><span><b>🎟 Coupon categories</b><small id="couponCatSum"></small></span><i class="fas fa-chevron-down"></i></summary>
+                                    <small style="display:block;color:var(--gray);margin-top:0.5rem">Saved when you tap. An item with a discount gives no coupon, even in a green category.</small>
+                                    <div id="couponCatList" style="margin-top:0.2rem"></div>
+                                </details>
                             </div>
                             <div style="margin-top:0.9rem;padding:0.7rem;border:1px dashed var(--gray-light,#cbd5e0);border-radius:10px">
                                 <div style="font-weight:700" id="couponStartState">…</div>
@@ -8705,8 +8708,9 @@ function sendToTelegram(order, callback) {
         var el = document.getElementById('couponCatList'); if (!el) return;
         var all = GK_COUPON_CATS.slice(), on = _gkPointsRules.cats || [];
         STATE.products.forEach(function (p) { if (p.category && all.indexOf(p.category) === -1) all.push(p.category); });
-        el.innerHTML = all.map(function (c) { return '<button type="button" class="cpn-cat' + (on.indexOf(c) !== -1 ? ' on' : '') + '" role="switch" aria-checked="' + (on.indexOf(c) !== -1) + '" data-cat="' + escHtml(c) + '" onclick="couponCatToggle(this.dataset.cat)"><span>' + escHtml(c) + '</span><i></i></button>'; }).join('') +
-            (on.length ? '' : '<div style="margin-top:6px;color:var(--danger);font-size:0.8rem;font-weight:600">No category chosen yet, so no item gives coupons.</div>');
+        el.innerHTML = all.map(function (c) { return '<button type="button" class="cpn-cat' + (on.indexOf(c) !== -1 ? ' on' : '') + '" role="switch" aria-checked="' + (on.indexOf(c) !== -1) + '" data-cat="' + escHtml(c) + '" onclick="couponCatToggle(this.dataset.cat)"><span>' + escHtml(c) + '</span><i></i></button>'; }).join('');
+        var sm = document.getElementById('couponCatSum');
+        if (sm) { sm.textContent = on.length ? all.filter(function (c) { return on.indexOf(c) !== -1; }).join(', ') : 'None chosen yet. Tap to choose.'; sm.style.color = on.length ? 'var(--success)' : 'var(--danger)'; }
     }
     var _couponCatQ = Promise.resolve();
     function couponCatToggle(c) {
