@@ -252,7 +252,7 @@
         .product-badge{position:absolute;top:0.75rem;right:0.75rem;padding:0.3rem 0.8rem;border-radius:2rem;font-size:0.75rem;font-weight:600;color:#fff;z-index:3}
         .cpn-drop summary{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none;min-height:40px}.cpn-drop summary::-webkit-details-marker{display:none}.cpn-drop summary small{display:block;margin-top:2px}.cpn-drop summary i{color:#718096;transition:transform .15s}.cpn-drop[open] summary i{transform:rotate(180deg)}
         .cpn-cat{display:flex;align-items:center;justify-content:space-between;width:100%;background:none;border:none;border-bottom:1px solid #edf2f7;padding:0.65rem 0.2rem;font:inherit;font-weight:600;color:inherit;cursor:pointer;text-align:left}.cpn-cat i{display:block;flex:none;width:44px;height:24px;border-radius:12px;background:#cbd5e0;position:relative;transition:background .15s}.cpn-cat i:after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}.cpn-cat.on i{background:#48bb78}.cpn-cat.on i:after{left:23px}
-        .badge-coupon{background:#d69e2e}.cart-coupon{font-size:0.7rem;background:#fefcbf;color:#975a16;border-radius:4px;padding:1px 5px;font-weight:700}
+        .coupon-tag{background:#d69e2e!important;margin-left:6px;white-space:nowrap}.cart-coupon{font-size:0.7rem;background:#fefcbf;color:#975a16;border-radius:4px;padding:1px 5px;font-weight:700}
         .price-old{text-decoration:line-through;color:#a0aec0;font-weight:500;font-size:0.8em;margin-right:6px}.price-promo{color:#e53e3e}.promo-off{display:inline-block;font-size:0.62em;font-weight:700;color:#fff;background:#e53e3e;border-radius:4px;padding:1px 5px;margin-left:5px;vertical-align:middle}.badge-promo{background:#e53e3e}.badge-new{background:var(--success)}.badge-sale{background:var(--secondary)}.badge-low{background:var(--warning);color:var(--dark)}
         .product-info{padding:0.75rem}.product-category{display:inline-block;background:var(--primary-light);color:var(--primary-dark);padding:0.15rem 0.5rem;border-radius:2rem;font-size:0.7rem;margin-bottom:0.3rem}
         .product-title{font-size:0.95rem;font-weight:600;margin-bottom:0.15rem}
@@ -6194,9 +6194,9 @@ function sendToTelegram(order, callback) {
     }
     function salePriceOf(p) { var pr = promoPriceOf(p); return pr != null ? pr : (Number(p && p.price) || 0); }
     function promoOffPct(p) { var pr = promoPriceOf(p); return pr != null ? Math.round((1 - pr / p.price) * 100) : 0; }
-    function priceHtml(p) {
+    function priceHtml(p, shop) { // shop = customer view: a full-price coupon item shows the coupon tag where the -% tag would be
         var pr = promoPriceOf(p), base = Number(p.price) || 0;
-        if (pr == null) return '$' + base.toFixed(2);
+        if (pr == null) return '$' + base.toFixed(2) + (shop && hasStock(p) && gkCouponShow() && gkCatEarns(p.category) ? '<span class="promo-off coupon-tag">' + gkCouponWord() + '</span>' : '');
         return '<span class="price-old">$' + base.toFixed(2) + '</span><span class="price-promo">$' + pr.toFixed(2) + '</span><span class="promo-off">-' + promoOffPct(p) + '%</span>';
     }
     // Staff type a discount PERCENT; the saved promoPrice is still a plain number (price after discount).
@@ -6677,7 +6677,6 @@ function sendToTelegram(order, callback) {
             else if (total > 0) { bd = 'badge-low'; bt = 'LOW'; sc = 'low-stock'; st = 'Low Stock'; }
             else { bd = 'badge-sale'; bt = 'SOLD'; sc = 'out-of-stock'; st = 'Out of Stock'; }
             if (total > 0 && promoPriceOf(p) != null) { bd = 'badge-promo'; bt = 'SALE -' + promoOffPct(p) + '%'; }
-            else if (total > 0 && gkCouponShow() && gkCatEarns(p.category)) { bd = 'badge-coupon'; bt = gkCouponWord(); }
             var sz = '';
             if (p.sizes && p.sizes.length) {
                 sz = '<div class="size-selector"><label class="size-label">Size:</label><div class="size-options">';
@@ -6696,7 +6695,7 @@ function sendToTelegram(order, callback) {
                 '<div class="product-info">' +
                 '<span class="product-category ' + getCategoryDisplay(p.category) + '">' + p.category + '</span>' +
                 '<h3 class="product-title">' + p.name + '</h3>' +
-                '<div class="product-price">' + priceHtml(p) + '</div>' +
+                '<div class="product-price">' + priceHtml(p, true) + '</div>' +
                 '<div class="product-stock ' + sc + '"><i class="fas ' + (total > 0 ? 'fa-check-circle' : 'fa-times-circle') + '"></i> ' + st + ' (' + total + ')</div>' +
                 sz +
                 '<div class="product-actions"><button class="btn btn-primary btn-add-to-cart" onclick="event.stopPropagation();addToCart(\'' + p.id + '\')" ' + (!hasStock(p) ? 'disabled' : '') + '><i class="fas fa-cart-plus"></i> Add</button>' +
@@ -6792,7 +6791,7 @@ function sendToTelegram(order, callback) {
             var img = (p.images && p.images[0]) || 'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?w=200';
             h += '<div style="background:var(--light);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column">' +
                 '<img referrerpolicy="no-referrer" src="' + img + '" style="width:100%;height:160px;object-fit:cover" onerror="this.src=\'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?w=200\'">' +
-                '<div style="padding:0.75rem;flex:1"><div style="font-weight:600;font-size:0.9rem">' + p.name + '</div><div style="color:var(--primary);font-weight:700;margin:0.25rem 0">' + priceHtml(p) + '</div></div>' +
+                '<div style="padding:0.75rem;flex:1"><div style="font-weight:600;font-size:0.9rem">' + p.name + '</div><div style="color:var(--primary);font-weight:700;margin:0.25rem 0">' + priceHtml(p, true) + '</div></div>' +
                 '<div style="padding:0 0.75rem 0.75rem;display:flex;gap:0.5rem">' +
                 '<button class="btn btn-primary btn-small" onclick="closeWishlistModal();showTab(\'store\');setTimeout(function(){openProductDetail(\'' + p.id + '\')},200)" style="flex:1"><i class="fas fa-eye"></i> View</button>' +
                 '<button class="btn btn-danger btn-small" onclick="toggleWishlist(\'' + p.id + '\')"><i class="fas fa-trash"></i></button>' +
@@ -6849,7 +6848,7 @@ function sendToTelegram(order, callback) {
             '<div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem">' +
             '<div><img referrerpolicy="no-referrer" id="pdMainImg" src="' + allImages[0] + '" style="width:100%;height:280px;object-fit:cover;border-radius:var(--radius-lg);cursor:zoom-in" onclick="openLightbox(this.src)" onerror="this.src=\'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?w=600\'">' + imagesHtml + '</div>' +
             '<div><span class="product-category ' + getCategoryDisplay(p.category) + '">' + p.category + '</span>' +
-            '<div style="font-size:1.8rem;font-weight:700;color:var(--primary);margin:0.5rem 0">' + priceHtml(p) + '</div>' +
+            '<div style="font-size:1.8rem;font-weight:700;color:var(--primary);margin:0.5rem 0">' + priceHtml(p, true) + '</div>' +
             '<div class="product-stock ' + stockClass + '" style="margin-bottom:0.5rem"><i class="fas ' + (total > 0 ? 'fa-check-circle' : 'fa-times-circle') + '"></i> ' + stockText + '</div>' +
             sizesHtml +
             '<div style="display:flex;gap:0.5rem;margin-top:1rem">' +
@@ -8558,6 +8557,8 @@ function sendToTelegram(order, callback) {
         gkCouponRefresh();
     }
     setTimeout(gkCouponPubLoad, 3500);
+    // The saved login comes back a little after the page opens: show or hide the sign at that moment
+    try { if (auth) auth.onAuthStateChanged(function () { setTimeout(function () { try { gkWatchPointsSettings(); gkCouponRefresh(); } catch (e) {} }, 0); }); } catch (e) {}
     setInterval(function () { try { gkCouponRefresh(); } catch (e) {} }, 60000); // midnight of the start day
     // Added to every confirmed order: phoneKey + points earned (only while points are ON)
     function gkLoyaltyFields(o) {
