@@ -18,7 +18,6 @@ const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</
 const workDay = (ms) => new Date(ms + 3 * 36e5).toISOString().slice(0, 10); // until 4 a.m. still counts as the day before
 const hhmm = (ms) => new Date(ms + 7 * 36e5).toISOString().slice(11, 16);
 const money = (c, u = 'usd', k = 'khr') => num(c[u]) + num(c[k]) / RATE;
-const shown = (c, u = 'usd', k = 'khr') => $(num(c[u])) + (num(c[k]) ? ` + ៛${num(c[k]).toLocaleString('en-US')}` : '');
 const list = async (q) => { const a = []; (await q.get()).forEach((d) => a.push(Object.assign({}, d.data(), { _id: d.id }))); return a; };
 const isShop = (o) => (o.shippingMethod || 'Pickup') === 'Pickup';
 const sum = (a) => a.reduce((x, y) => x + y.amt, 0);
@@ -53,46 +52,40 @@ function salesBetween(orders, refunds, from, to) {
   return out;
 }
 
+// One shop: the numbers for the table (t), and extra lines (notes) that are only there when something needs reading
 function checkStore(st, today, prev, orders, refunds) {
-  const L = [], o = today && today.open, c = today && today.close; let state = 'ok', verdict = 'correct';
+  const N = [], o = today && today.open, c = today && today.close, t = {}; let state = 'ok', verdict = 'correct';
+  if (o) t.open = r2(money(o)); if (c) t.count = r2(money(c));
+  if (o && c) t.up = r2(t.count - t.open);
   if (prev && prev.close && o) { // drawer overnight
     const s = salesBetween(orders, refunds, num(prev.close.at), num(o.at)), should = money(prev.close) + s.cashSum - s.back, d = r2(money(o) - should);
-    if (Math.abs(d) > OK_DIFF) { state = 'bad'; verdict = 'overnight difference'; L.push(`❗ Overnight: ${esc(prev.date)} closed with ${$(money(prev.close))}${s.cashSum - s.back ? `, then ${$(s.cashSum - s.back)} cash sales` : ''}, but opening is ${$(money(o))} (<b>${d > 0 ? '+' : ''}${$(d)}</b>)`); }
+    if (Math.abs(d) > OK_DIFF) { state = 'bad'; verdict = 'overnight difference'; N.push(`❗ Overnight: ${esc(prev.date)} closed with ${$(money(prev.close))}${s.cashSum - s.back ? `, then ${$(s.cashSum - s.back)} cash sales` : ''}, but opening is ${$(money(o))} (<b>${d > 0 ? '+' : ''}${$(d)}</b>)`); }
   }
   if (!o || !c) {
     const miss = [!o && 'opening cash', !c && 'closing cash'].filter(Boolean).join(' and ');
     if (state === 'ok') { state = 'missing'; verdict = `staff did not type the ${miss}`; }
-    L.push(`⚠️ Not typed by staff: <b>${miss}</b>`);
-    if (o) L.push(`Opening ${hhmm(o.at)}: ${shown(o)}`); if (c) L.push(`Closing ${hhmm(c.at)}: ${shown(c)}`);
+    t.result = 'NO COUNT';
   } else if (num(c.at) <= num(o.at)) {
     if (state === 'ok') { state = 'missing'; verdict = 'closing was saved before opening'; }
-    L.push('⚠️ Closing was saved before opening, so the day cannot be checked.');
+    t.result = 'CHECK';
   } else {
-    const s = salesBetween(orders, refunds, num(o.at), num(c.at)), out = money(c, 'outUsd', 'outKhr'), add = money(c, 'inUsd', 'inKhr');
-    const should = r2(money(o) + s.cashSum - s.back + add - out), diff = r2(money(c) - should);
-    L.push(`Opening ${hhmm(o.at)}: ${shown(o)}`);
-    L.push(`+ Cash sales in shop: ${$(s.cashSum)} (${s.cash.length} order${s.cash.length === 1 ? '' : 's'})`);
-    if (s.back) L.push(`- Cash refunds: ${$(s.back)} (${s.backN})`);
-    if (add) L.push(`+ Cash in: ${shown(c, 'inUsd', 'inKhr')}`);
-    if (out) L.push(`- Cash out: ${shown(c, 'outUsd', 'outKhr')}`);
-    L.push(`Should be: <b>${$(should)}</b>`, `Staff counted ${hhmm(c.at)}: <b>${$(money(c))}</b>${num(c.khr) ? ` (${shown(c)})` : ''}`);
-    if (Math.abs(diff) <= OK_DIFF) L.push(`✅ Cash is correct${diff ? ` (${diff > 0 ? '+' : ''}${$(diff)} rounding)` : ''}`);
+    const s = salesBetween(orders, refunds, num(o.at), num(c.at));
+    Object.assign(t, { sales: r2(s.cashSum), back: r2(s.back), add: r2(money(c, 'inUsd', 'inKhr')), out: r2(money(c, 'outUsd', 'outKhr')), qr: r2(s.qrSum), cod: r2(s.delSum) });
+    t.appUp = r2(t.sales - t.back + t.add - t.out); t.diff = r2(t.up - t.appUp); // whole cents, so the lines of the table always add up
+    if (Math.abs(t.diff) <= OK_DIFF) t.result = 'SAME';
     else {
-      const w = `${diff < 0 ? 'SHORT' : 'OVER'} ${$(Math.abs(diff))}`;
-      state = 'bad'; verdict = w; L.push(`❗ <b>${w}</b>`);
+      t.result = t.diff < 0 ? 'SHORT' : 'OVER'; state = 'bad'; verdict = `${t.result} ${$(Math.abs(t.diff))}`;
       // One order with exactly this amount is the most common reason: saved with the wrong payment type
-      (diff < 0 ? s.cash : s.qr).filter((x) => Math.abs(x.amt - Math.abs(diff)) < 0.01).slice(0, 2)
-        .forEach((x) => L.push(`    Check ${esc(x.id)}: ${$(x.amt)} saved as ${diff < 0 ? 'Cash, maybe the customer paid by QR' : 'QR, maybe the customer paid cash'}`));
+      (t.diff < 0 ? s.cash : s.qr).filter((x) => Math.abs(x.amt - Math.abs(t.diff)) < 0.01).slice(0, 2)
+        .forEach((x) => N.push(`🔎 Check ${esc(x.id)}: ${$(x.amt)} saved as ${t.diff < 0 ? 'Cash, maybe the customer paid by QR' : 'QR, maybe the customer paid cash'}`));
     }
-    L.push(`<i>QR in shop: ${$(s.qrSum)} (${s.qr.length}) · Cash on delivery: ${$(s.delSum)} (${s.delivery.length}), not in the drawer</i>`);
-    if (s.backDelivery) L.push(`<i>Cash refunds of delivery orders: ${$(s.backDelivery)}, not counted here</i>`);
   }
-  [['Opening', o], ['Closing', c]].forEach(([n, x]) => { if (x && x.note) L.push(`📝 ${n}: ${esc(x.note)}`); });
+  [['Opening', o], ['Closing', c]].forEach(([n, x]) => { if (x && x.note) N.push(`📝 ${n}: ${esc(x.note)}`); });
   ['open', 'close'].forEach((k) => {
     const h = ((today && today.history) || []).filter((x) => x.kind === k);
-    if (h.length > 1) L.push(`✏️ ${k === 'open' ? 'Opening' : 'Closing'} was saved ${h.length} times: ${h.slice(-4).map((x) => `${hhmm(x.savedAt)} ${$(money(x))}`).join(' → ')}`);
+    if (h.length > 1) N.push(`✏️ ${k === 'open' ? 'Opening' : 'Closing'} was typed ${h.length} times: ${h.slice(-4).map((x) => `${hhmm(x.savedAt)} ${$(money(x))}`).join(' → ')}`);
   });
-  return { state, name: st.name, verdict, text: `🏪 <b>${esc(st.name)}</b>\n` + L.join('\n') };
+  return { state, name: st.name, short: st.name.replace('Goat Kids ', ''), verdict, t, notes: N };
 }
 
 async function readCounts(fetchFn) {
