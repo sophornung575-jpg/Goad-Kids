@@ -192,57 +192,98 @@ async function cashCheck(db, now, fetchFn) {
   catch (e) { const m = e.code === 'MODULE_NOT_FOUND' ? 'cash-robot.js is not in the scripts folder' : e.message; console.warn('Cash check skipped: ' + m); return { error: m }; }
 }
 
+// A table that stays straight in Telegram: fixed-width letters, at most 30 wide so it does not wrap on a phone.
+// rows: [label, [cells]] or '-' for a line. Only plain letters and numbers inside (emoji and Khmer break the columns).
+function table(heads, rows, w) {
+  const line = (l, c) => l.padEnd(30 - w * heads.length) + c.map((x) => String(x).padStart(w)).join('');
+  return '<pre>' + [line('', heads)].concat(rows.map((r) => (r === '-' ? '-'.repeat(30) : line(r[0], r[1])))).map(esc).join('\n') + '</pre>';
+}
+const fold = (lines) => (lines.length ? { fold: lines } : null); // small details: closed in Telegram, tap to open
+
+// Returns blocks. Each block is sent whole, so a table is never cut in two.
 function buildReport(day, results, firsts, waiting, ai, now, cash) {
-  const L = [`📋 <b>GOAT KIDS daily check</b> · ${day}\n`];
-  const badN = results.reduce((a, r) => a + r.bad.length, 0);
-  if (results.length) L.push(badN ? `📦 Stock: ❗ <b>PROBLEM, ${badN} size${badN === 1 ? '' : 's'} do${badN === 1 ? 'es' : ''} not match</b>` : '📦 Stock: ✅ <b>No problem</b>');
-  if (cash.error) L.push(`💵 Cash: ⚠️ <b>Not checked</b>, ${esc(cash.error)}`);
+  const B = [], badN = results.reduce((a, r) => a + r.bad.length, 0), short = (st) => (st.main ? 'Main' : st.name.replace('Goat Kids ', ''));
+  const top = [`📋 <b>GOAT KIDS daily check</b> · ${day}`];
+  if (results.length) top.push(badN ? `📦 Stock: ❗ <b>PROBLEM, ${badN} size${badN === 1 ? '' : 's'} do${badN === 1 ? 'es' : ''} not match</b>` : '📦 Stock: ✅ <b>No problem</b>');
+  if (cash.error) top.push(`💵 Cash: ⚠️ <b>Not checked</b>, ${esc(cash.error)}`);
   else {
     const off = cash.parts.filter((p) => p.state !== 'ok'), isBad = off.some((p) => p.state === 'bad');
-    L.push(`💵 Cash: ${!off.length ? '✅ <b>No problem</b>' : (isBad ? '❗ <b>PROBLEM</b>, ' : '⚠️ <b>Not complete</b>, ') + off.map((p) => `${esc(p.name)}: ${esc(p.verdict)}`).join('; ')}`);
-    L.push('\n━━━ 💵 <b>CASH</b> ━━━'); cash.parts.forEach((p, i) => L.push((i ? '\n' : '') + p.text));
-    L.push(`<i>៛${require('./cash-robot.js').RATE.toLocaleString('en-US')} = $1</i>`);
+    top.push(`💵 Cash: ${!off.length ? '✅ <b>Same as the app</b>' : (isBad ? '❗ <b>DIFFERENT</b>, ' : '⚠️ <b>Not complete</b>, ') + off.map((p) => `${esc(p.short)}: ${esc(p.verdict)}`).join('; ')}`);
   }
-  L.push('\n━━━ 📦 <b>STOCK</b> ━━━');
-  if (ai) L.push('\n🤖 ' + esc(ai));
+  B.push(top.join('\n'));
+
+  if (!cash.error) {
+    const P = cash.parts, f = (k) => P.map((p) => (p.t[k] == null ? '-' : p.t[k].toFixed(2))), has = (k) => P.some((p) => p.t[k]);
+    const plus = (k) => P.map((p) => (p.t[k] == null ? '-' : (p.t[k] > 0 ? '+' : '') + p.t[k].toFixed(2)));
+    // 1) what staff counted  2) what the app recorded  3) same or different
+    const rows = [['Open', f('open')], ['Close', f('count')], ['Increase', plus('up')], '-', ['App: cash', f('sales')]];
+    if (has('back')) rows.push(['- Refunds', f('back')]); if (has('add')) rows.push(['+ Cash in', f('add')]); if (has('out')) rows.push(['- Cash out', f('out')]);
+    rows.push(['App total', plus('appUp')], '-', ['Different', plus('diff')], ['Result', P.map((p) => p.t.result)], '-', ['QR sales', f('qr')], ['Delivery $', f('cod')]);
+    B.push('💵 <b>CASH ($)</b>\n' + table(P.map((p) => p.short), rows, 9));
+    P.forEach((p) => { if (p.notes.length) B.push(`<b>${esc(p.name)}</b>\n` + p.notes.join('\n')); });
+  }
+
+  if (results.length) {
+    results.forEach((r) => { // the calculation, so the owner sees the comparison even when everything matches
+      r.should = r.close - r.bad.reduce((a, b) => a + b.diff, 0);
+      r.other = r.should - (r.open - r.sold + r.refund + r.received + r.tin - r.tout);
+    });
+    const f = (k) => results.map((r) => r[k]), has = (k) => results.some((r) => r[k]);
+    const rows = [['Last check', f('open')], ['- Sold', f('sold')]];
+    if (has('refund')) rows.push(['+ Refunded', f('refund')]); if (has('received')) rows.push(['+ Received', f('received')]);
+    if (has('tin')) rows.push(['+ Moved in', f('tin')]); if (has('tout')) rows.push(['- Moved out', f('tout')]); if (has('other')) rows.push(['By hand', results.map((r) => sign(r.other))]);
+    rows.push('-', ['Should be', f('should')], ['App shows', f('close')], ['Result', results.map((r) => (r.bad.length ? 'WRONG' : 'OK'))]);
+    B.push('📦 <b>STOCK (pcs)</b>\n' + table(results.map((r) => short(r.st)), rows, 6));
+    results.forEach((r) => {
+      if (!r.bad.length) return;
+      B.push(`❗ <b>${esc(r.st.name)}</b>\n` + r.bad.slice(0, MAX_LINES).map((b) => `▫️ <b>${esc(b.name)}</b>${b.size ? ' size ' + esc(b.size) : ''}: should be ${b.expected}, app shows ${b.close} (${sign(b.diff)})\n    ${esc(b.why)}`).join('\n') + (r.bad.length > MAX_LINES ? `\n…and ${r.bad.length - MAX_LINES} more` : ''));
+    });
+  }
+  if (ai) B.push('🤖 ' + esc(ai));
+  firsts.forEach((x) => B.push(`🏪 <b>${esc(x.name)}</b>: first closing count saved (${pcs(x.total)}). Checking starts tomorrow night.`));
+
+  const todo = [], old = waiting.filter((t) => now - num(t.requestedAt) > DAY);
+  if (old.length) todo.push(`🚚 ${old.length} transfer line${old.length === 1 ? '' : 's'} waiting for approval more than 1 day (${pcs(old.reduce((a, t) => a + num(t.qty), 0))})`);
+  results.forEach((r) => { if (r.st.main && r.close > 0) todo.push(`➡️ ${pcs(r.close)} still in Main Store, not transferred yet`); });
+  if (todo.length) B.push(todo.join('\n'));
+
+  const more = [];
   results.forEach((r) => {
-    L.push(`\n🏪 <b>${esc(r.st.name)}</b>${r.bad.length ? '' : ' ✅'}`);
-    if (r.prevNote) L.push(`<i>${esc(r.prevNote)}</i>`);
-    // The calculation, so the owner sees the comparison even when everything matches
-    const should = r.close - r.bad.reduce((a, b) => a + b.diff, 0);
-    const other = should - (r.open - r.sold + r.refund + r.received + r.tin - r.tout);
-    L.push(`Last check: ${r.open}`, `- Sold: ${r.sold} (${r.orders} order${r.orders === 1 ? '' : 's'})`);
-    if (r.refund) L.push(`+ Refunded: ${r.refund}`); if (r.received) L.push(`+ Received: ${r.received}`);
-    if (r.tin) L.push(`+ Transferred in: ${r.tin}`); if (r.tout) L.push(`- Transferred out: ${r.tout}`);
-    if (other) L.push(`${other > 0 ? '+' : '-'} Changed by hand: ${Math.abs(other)}`);
-    L.push(`Should be: <b>${should}</b>`, `App shows: <b>${r.close}</b>${r.bad.length ? '' : ' ✅'}`);
-    r.bad.slice(0, MAX_LINES).forEach((b) => L.push(`❗ <b>${esc(b.name)}</b>${b.size ? ' size ' + esc(b.size) : ''}: should be ${b.expected}, app shows ${b.close} (${sign(b.diff)})\n    ${esc(b.why)}`));
-    if (r.bad.length > MAX_LINES) L.push(`…and ${r.bad.length - MAX_LINES} more`);
+    const L = [];
+    if (r.prevNote) L.push(esc(r.prevNote));
     r.hand.slice(0, 6).forEach((h) => L.push(`✏️ Changed by hand: ${esc(h.name)} ${sign(h.by)}${h.why ? ' (' + esc(String(h.why).slice(0, 60)) + ')' : ''}`));
     if (r.hand.length > 6) L.push(`✏️ …and ${r.hand.length - 6} more changed by hand`);
     const obj = (o, icon, word) => { const k = Object.keys(o); if (k.length) L.push(`${icon} ${word}: ${k.slice(0, 5).map((n) => esc(n) + ' (' + o[n] + ')').join(', ')}${k.length > 5 ? ' +' + (k.length - 5) + ' more' : ''}`); };
     obj(r.added, '🆕', 'New items added by hand'); obj(r.removed, '🗑', 'Items deleted, pieces lost from stock');
     r.warn.slice(0, 5).forEach((w) => L.push('⚠️ ' + esc(w)));
-    if (r.st.main && r.close > 0) L.push(`➡️ ${pcs(r.close)} still in Main Store, not transferred yet`);
+    if (L.length) more.push(`<b>${esc(r.st.name)}</b>`, ...L);
   });
-  firsts.forEach((f) => L.push(`\n🏪 <b>${esc(f.name)}</b>: first closing count saved (${pcs(f.total)}). Checking starts tomorrow night.`));
-  const old = waiting.filter((t) => now - num(t.requestedAt) > DAY);
-  if (old.length) L.push(`\n🚚 ${old.length} transfer line${old.length === 1 ? '' : 's'} waiting for approval more than 1 day (${pcs(old.reduce((a, t) => a + num(t.qty), 0))})`);
+  if (more.length) B.push(fold(['✏️ <b>Changes by hand and warnings</b>', ...more]));
   const counts = results.filter((r) => !r.st.main).map((r) => ({ name: r.st.name, items: countList(r, day) })).filter((c) => c.items.length);
   if (counts.length) {
-    L.push('\n🔢 <b>Please count these by hand tomorrow morning</b>');
+    const L = ['🔢 <b>Count these by hand tomorrow morning</b>'];
     counts.forEach((c) => { L.push(`<b>${esc(c.name)}</b>`); c.items.forEach((i) => L.push(`▫️ ${esc(i.name)}: ${i.sizes.map((z) => (z.size ? esc(z.size) + ' = ' : '') + z.qty).join(', ')}`)); });
+    B.push(fold(L));
   }
-  return L.join('\n');
+  return B;
+}
+// Packs the blocks into Telegram messages (limit 4096 letters)
+function pack(blocks) {
+  const out = []; let cur = '';
+  const put = (t) => { if (cur && cur.length + t.length + 2 > 3800) { out.push(cur); cur = t; } else cur = cur ? cur + '\n\n' + t : t; };
+  blocks.forEach((b) => {
+    const lines = b.fold || b.split('\n'), wrap = (l) => (b.fold ? `<blockquote expandable>${l.join('\n')}</blockquote>` : l.join('\n'));
+    let part = []; lines.forEach((l) => { if (part.length && part.join('\n').length + l.length > 3600) { put(wrap(part)); part = []; } part.push(l); });
+    put(wrap(part));
+  });
+  if (cur) out.push(cur);
+  return out;
 }
 
-async function sendTelegram(html, fetchFn) {
+async function sendTelegram(parts, fetchFn) {
   const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim().replace(/^AI_TELEGRAM_BOT_TOKEN=/, '').replace(/^["']|["']$/g, '');
   const chat = String(process.env.TELEGRAM_REPORT_CHAT_ID || '').trim().replace(/^Id:\s*/i, '');
   if (!token || !chat) throw new Error('TELEGRAM_BOT_TOKEN and TELEGRAM_REPORT_CHAT_ID secrets are needed.');
-  const parts = []; let cur = '';
-  html.split('\n').forEach((l) => { if ((cur + '\n' + l).length > 3800) { parts.push(cur); cur = l; } else cur = cur ? cur + '\n' + l : l; });
-  if (cur) parts.push(cur);
   for (const text of parts) {
     const r = await fetchFn(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true }) });
     const j = await r.json().catch(() => ({}));
@@ -279,8 +320,9 @@ async function run(db, opt) {
     const r = compareStore(st, prev[st.id], cur[st.id], ev); r.prevNote = prev[st.id].note; results.push(r);
   });
   const cash = await cashCheck(db, at, fetchFn);
-  let html = buildReport(day, results, firsts, ev.waiting, await aiSummary(results, fetchFn), at, cash);
-  if (!stable) html += '\n\n⚠️ Stock was still changing during the check (sales going on), so a small difference may be normal.';
+  const blocks = buildReport(day, results, firsts, ev.waiting, await aiSummary(results, fetchFn), at, cash);
+  if (!stable) blocks.push('⚠️ Stock was still changing during the check (sales going on), so a small difference may be normal.');
+  const parts = pack(blocks), html = parts.join('\n\n');
   if (opt.dry) { console.log(html); return { html, results }; }
   for (const st of STORES) {
     const seen = [].concat(ev.orders[st.id].map((o) => 'O' + o._id), ev.refunds[st.id].map((r) => 'R' + r._id), ev.adjust[st.id].map((a) => 'A' + a._id), ev.transfers.map((t) => 'T' + t._id));
@@ -288,7 +330,7 @@ async function run(db, opt) {
     const gone = new Date(Date.parse(day) - KEEP_DAYS * DAY).toISOString().slice(0, 10);
     await snaps.doc(st.id + '_' + gone).delete().catch(() => {});
   }
-  await sendTelegram(html, fetchFn);
+  await sendTelegram(parts, fetchFn);
   console.log(`Done: ${day}, ${results.reduce((a, r) => a + r.bad.length, 0)} mismatch(es), report sent.`);
   return { html, results };
 }
