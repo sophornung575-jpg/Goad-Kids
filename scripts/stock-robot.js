@@ -2,11 +2,13 @@
 //   1. Reads the stock of every store (closing snapshot) and saves it in Firestore: stockRobot/{storeId}_{date}
 //   2. Compares it with the previous closing snapshot plus everything recorded since then:
 //        expected = previous closing - sold + refunded + transfers in - transfers out + received / edited by hand
-//   3. Sends the owner ONE Telegram report: what matches, what does not and why, and a short list to count by hand.
+//   3. Checks the drawer cash too (scripts/cash-robot.js). If that cannot run, the stock report is still sent.
+//   4. Sends the owner ONE Telegram report. The top says if stock and cash have a problem; the calculation follows.
 // It only READS orders, products and transfers. It never changes stock.
 //
 // Secrets (already used by the weekly marketing report): FIREBASE_SERVICE_ACCOUNT, TELEGRAM_BOT_TOKEN,
 //   TELEGRAM_REPORT_CHAT_ID, and GEMINI_API_KEY (optional: writes the short summary; the numbers never come from AI).
+//   OPS_KEY (cash check only): the setup password of the job list bot.
 // Optional: ROBOT_DRY=1 (print only, save and send nothing), GEMINI_MODEL
 
 const STORES = [
@@ -184,18 +186,36 @@ async function aiSummary(results, fetchFn) {
   } catch (e) { console.warn('AI summary skipped: ' + e.message); return ''; }
 }
 
-function buildReport(day, results, firsts, waiting, ai, now) {
-  const L = [`📦 <b>GOAT KIDS stock check</b> · ${day}`];
+// Drawer cash of 271 and PH. A problem here must never stop the stock report.
+async function cashCheck(db, now, fetchFn) {
+  try { return { parts: await require('./cash-robot.js').check(db, { now, fetch: fetchFn }) }; }
+  catch (e) { const m = e.code === 'MODULE_NOT_FOUND' ? 'cash-robot.js is not in the scripts folder' : e.message; console.warn('Cash check skipped: ' + m); return { error: m }; }
+}
+
+function buildReport(day, results, firsts, waiting, ai, now, cash) {
+  const L = [`📋 <b>GOAT KIDS daily check</b> · ${day}\n`];
   const badN = results.reduce((a, r) => a + r.bad.length, 0);
-  if (results.length) L.push(badN ? `❗ <b>${badN} size${badN === 1 ? '' : 's'} do${badN === 1 ? 'es' : ''} not match</b>` : '✅ <b>Everything matches the records</b>');
+  if (results.length) L.push(badN ? `📦 Stock: ❗ <b>PROBLEM, ${badN} size${badN === 1 ? '' : 's'} do${badN === 1 ? 'es' : ''} not match</b>` : '📦 Stock: ✅ <b>No problem</b>');
+  if (cash.error) L.push(`💵 Cash: ⚠️ <b>Not checked</b>, ${esc(cash.error)}`);
+  else {
+    const off = cash.parts.filter((p) => p.state !== 'ok'), isBad = off.some((p) => p.state === 'bad');
+    L.push(`💵 Cash: ${!off.length ? '✅ <b>No problem</b>' : (isBad ? '❗ <b>PROBLEM</b>, ' : '⚠️ <b>Not complete</b>, ') + off.map((p) => `${esc(p.name)}: ${esc(p.verdict)}`).join('; ')}`);
+    L.push('\n━━━ 💵 <b>CASH</b> ━━━'); cash.parts.forEach((p, i) => L.push((i ? '\n' : '') + p.text));
+    L.push(`<i>៛${require('./cash-robot.js').RATE.toLocaleString('en-US')} = $1</i>`);
+  }
+  L.push('\n━━━ 📦 <b>STOCK</b> ━━━');
   if (ai) L.push('\n🤖 ' + esc(ai));
   results.forEach((r) => {
     L.push(`\n🏪 <b>${esc(r.st.name)}</b>${r.bad.length ? '' : ' ✅'}`);
     if (r.prevNote) L.push(`<i>${esc(r.prevNote)}</i>`);
-    const mv = [`sold ${r.sold} (${r.orders} order${r.orders === 1 ? '' : 's'})`];
-    if (r.refund) mv.push(`refunded ${r.refund}`); if (r.received) mv.push(`received ${r.received}`);
-    if (r.tin) mv.push(`transferred in ${r.tin}`); if (r.tout) mv.push(`transferred out ${r.tout}`);
-    L.push(`Stock: ${r.open} → <b>${r.close}</b> · ${mv.join(' · ')}`);
+    // The calculation, so the owner sees the comparison even when everything matches
+    const should = r.close - r.bad.reduce((a, b) => a + b.diff, 0);
+    const other = should - (r.open - r.sold + r.refund + r.received + r.tin - r.tout);
+    L.push(`Last check: ${r.open}`, `- Sold: ${r.sold} (${r.orders} order${r.orders === 1 ? '' : 's'})`);
+    if (r.refund) L.push(`+ Refunded: ${r.refund}`); if (r.received) L.push(`+ Received: ${r.received}`);
+    if (r.tin) L.push(`+ Transferred in: ${r.tin}`); if (r.tout) L.push(`- Transferred out: ${r.tout}`);
+    if (other) L.push(`${other > 0 ? '+' : '-'} Changed by hand: ${Math.abs(other)}`);
+    L.push(`Should be: <b>${should}</b>`, `App shows: <b>${r.close}</b>${r.bad.length ? '' : ' ✅'}`);
     r.bad.slice(0, MAX_LINES).forEach((b) => L.push(`❗ <b>${esc(b.name)}</b>${b.size ? ' size ' + esc(b.size) : ''}: should be ${b.expected}, app shows ${b.close} (${sign(b.diff)})\n    ${esc(b.why)}`));
     if (r.bad.length > MAX_LINES) L.push(`…and ${r.bad.length - MAX_LINES} more`);
     r.hand.slice(0, 6).forEach((h) => L.push(`✏️ Changed by hand: ${esc(h.name)} ${sign(h.by)}${h.why ? ' (' + esc(String(h.why).slice(0, 60)) + ')' : ''}`));
@@ -258,7 +278,8 @@ async function run(db, opt) {
     if (!prev[st.id]) { firsts.push({ name: st.name, total }); return; }
     const r = compareStore(st, prev[st.id], cur[st.id], ev); r.prevNote = prev[st.id].note; results.push(r);
   });
-  let html = buildReport(day, results, firsts, ev.waiting, await aiSummary(results, fetchFn), at);
+  const cash = await cashCheck(db, at, fetchFn);
+  let html = buildReport(day, results, firsts, ev.waiting, await aiSummary(results, fetchFn), at, cash);
   if (!stable) html += '\n\n⚠️ Stock was still changing during the check (sales going on), so a small difference may be normal.';
   if (opt.dry) { console.log(html); return { html, results }; }
   for (const st of STORES) {
