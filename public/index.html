@@ -1856,6 +1856,11 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                 <div style="font-weight:600;font-size:0.88rem;margin-bottom:0.5rem">Select items to refund:</div>
                 <div id="refundItemsList"></div>
                 <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--gray-light)">
+                    <div class="form-group" id="refundMethodRow" style="display:none">
+                        <label style="font-size:0.85rem;font-weight:600">លុយសងវិញតាម / Money given back by</label>
+                        <select id="refundMethod" class="form-control" style="font-size:0.85rem" onchange="refundMethodChanged(true)"><option value="">-- ជ្រើសរើស / Choose --</option><option value="cash">💵 សាច់ប្រាក់ / Cash</option><option value="qr">📱 QR / bank</option><option value="split">📱 QR + 💵 សាច់ប្រាក់ / Cash</option></select>
+                        <div id="refundSplitRow" style="display:none;align-items:center;gap:0.4rem;margin-top:0.5rem;font-size:0.85rem">💵 $<input type="number" inputmode="decimal" min="0" step="0.01" id="refundCash" class="form-control" style="width:100px" oninput="refundMethodChanged()"><b id="refundQrPart"></b></div>
+                    </div>
                     <div class="form-group">
                         <label style="font-size:0.85rem;font-weight:600">Refund Reason</label>
                         <select id="refundReason" class="form-control" style="font-size:0.85rem">
@@ -7126,6 +7131,8 @@ function sendToTelegram(order, callback) {
         for (var i = 0; i < STATE.pendingOrders.length; i++) { if (STATE.pendingOrders[i].orderId === oid) { idx = i; break; } }
         if (idx < 0) return;
         var order = STATE.pendingOrders[idx];
+        var payBad = gkPayProblem(order);
+        if (payBad) { showToast(payBad, 'error'); gkFlagPayBox(oid); return; }
 
         // ── Step 1: Validate stock BEFORE touching anything ──
         // Accumulate demand per productId+size first, in case the cart has
@@ -7367,10 +7374,10 @@ function sendToTelegram(order, callback) {
         var today = new Date(); today.setHours(0,0,0,0);
         var todayOrders = STATE.confirmedOrders.filter(function(o){ return new Date(o.timestamp) >= today && o.status === 'confirmed'; });
         var revenue = todayOrders.reduce(function(s,o){return s+(o.total||0);}, 0);
-        var cashOrders = todayOrders.filter(function(o){ return o.paymentMethod !== 'qr'; });
-        var qrOrders = todayOrders.filter(function(o){ return o.paymentMethod === 'qr'; });
-        var cashTotal = cashOrders.reduce(function(s,o){return s+(o.total||0);}, 0);
-        var qrTotal = qrOrders.reduce(function(s,o){return s+(o.total||0);}, 0);
+        var cashOrders = todayOrders.filter(function(o){ return gkPayParts(o).cash > 0; });
+        var qrOrders = todayOrders.filter(function(o){ return gkPayParts(o).qr > 0; });
+        var cashTotal = cashOrders.reduce(function(s,o){return s+gkPayParts(o).cash;}, 0);
+        var qrTotal = qrOrders.reduce(function(s,o){return s+gkPayParts(o).qr;}, 0);
         var pending = STATE.pendingOrders.length;
         var lowStock = STATE.products.filter(function(p){return getTotalStock(p)<=3&&getTotalStock(p)>0;});
         var outStock = STATE.products.filter(function(p){return getTotalStock(p)===0;});
@@ -7430,6 +7437,8 @@ function sendToTelegram(order, callback) {
 
     async function confirmAll() {
         if (!STATE.pendingOrders.length) { showToast('No pending', 'warning'); return; }
+        var payMissing = STATE.pendingOrders.filter(function(x){ return gkPayProblem(x); });
+        if (payMissing.length) { showToast(gkPayProblem(payMissing[0]) + ' — ' + payMissing.map(function(x){ return x.orderId; }).join(', '), 'error'); gkFlagPayBox(payMissing[0].orderId); return; }
         if (!confirm('Confirm ALL ' + STATE.pendingOrders.length + ' orders?')) return;
         var orders = STATE.pendingOrders.slice();
 
@@ -7562,18 +7571,18 @@ function sendToTelegram(order, callback) {
                 if (have < (ci.quantity || 0)) shortItems.push(ci.name + ' (' + sizeLabel(ci.size || '') + ') — have ' + have + ', need ' + ci.quantity);
             });
             var shortHtml = shortItems.length ? '<div style="background:#fff5e6;color:#9c4221;border-radius:6px;padding:0.4rem 0.6rem;margin:0.3rem 0;font-size:0.8rem">🚚 <b>Transfer needed before confirming:</b><br>' + shortItems.map(escHtml).join('<br>') + '</div>' : '';
-            if (o.paymentMethod !== 'cash' && o.paymentMethod !== 'qr') o.paymentMethod = 'qr'; // default to QR Code until staff picks otherwise
+            if (['cash', 'qr', 'split'].indexOf(o.paymentMethod) < 0) o.paymentMethod = 'qr'; // default to QR Code until staff picks otherwise
             var pmVal = o.paymentMethod;
             h += '<div class="order-card-mini">' +
                 '<div class="oc-head"><div class="oc-id">⏳ ' + escHtml(o.orderId) + (o.editedAt ? ' <span style="font-size:0.7rem;background:#eef2ff;color:#3730a3;border-radius:4px;padding:1px 5px">✏️ ' + (STATE.language === 'kh' ? 'បានកែ' : 'edited') + '</span>' : '') + '<br><span style="font-weight:400;color:var(--gray)">' + escHtml(o.orderDate||'') + '</span></div><div class="oc-total">$' + (o.total||0).toFixed(2) + discBadge + '</div></div>' +
                 '<div class="oc-info">' + (o.orderSource === 'telegram_miniapp' ? '<span style="display:inline-block;background:#e0f2fe;color:#0369a1;border-radius:4px;padding:1px 6px;font-size:0.75rem;margin-bottom:2px">✈️ Telegram app' + (o.telegramUsername ? ' · @' + escHtml(o.telegramUsername) : (o.telegramName ? ' · ' + escHtml(o.telegramName) : '')) + (o.customerPaymentChoice ? ' · ' + (o.customerPaymentChoice === 'qr' ? 'KHQR' : 'COD') : '') + '</span><br>' : '') + '👤 ' + escHtml(o.customerName||'N/A') + ' · 📞 ' + escHtml(o.customerPhone||'') + '<br>📍 ' + escHtml((o.customerAddress||'') + (o.customerCity ? ', '+o.customerCity : '')) + '<br>🚚 ' + escHtml(o.shippingMethod||'N/A') + (o.customerNotes ? ' · 📝 ' + escHtml(o.customerNotes) : '') + '</div>' +
                 '<div class="oc-items">' + escHtml(itemsSummary) + '</div>' + shortHtml +
-                '<div class="oc-payment" style="display:flex;align-items:center;gap:0.4rem;margin:0.4rem 0;font-size:0.85rem">' +
+                '<div class="oc-payment" id="payBox_' + escHtml(o.orderId) + '" style="display:flex;flex-wrap:wrap;align-items:center;gap:0.4rem;margin:0.4rem 0;font-size:0.85rem;border-radius:6px">' +
                     '<span style="font-weight:600;color:var(--gray-dark)"><i class="fas fa-money-bill-wave"></i> ' + t('payment') + ':</span>' +
                     '<select class="form-control" style="width:auto;padding:0.3rem 0.5rem;font-size:0.85rem" onchange="setOrderPaymentMethod(\'' + o.orderId + '\', this.value)">' +
-                        '<option value="qr"' + (pmVal==='qr'?' selected':'') + '>📱 ' + t('qrCode') + '</option>' +
-                        '<option value="cash"' + (pmVal==='cash'?' selected':'') + '>💵 ' + t('cash') + '</option>' +
+                        gkPayOptions(pmVal) +
                     '</select>' +
+                    (pmVal === 'split' ? gkSplitInputs(o) : '') +
                 '</div>' +
                 '<div class="oc-actions"><button class="btn btn-success" onclick="confirmOrder(\'' + o.orderId + '\')"><i class="fas fa-check"></i> ' + t('confirm') + '</button><button class="btn btn-secondary" style="background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe" onclick="openEditPendingOrder(\'' + o.orderId + '\')"><i class="fas fa-pen"></i> ' + (STATE.language === 'kh' ? 'កែ' : 'Edit') + '</button><button class="btn btn-receipt" onclick="printReceipt(\'' + o.orderId + '\')"><i class="fas fa-print"></i> ' + t('printBill') + '</button><button class="btn btn-danger" onclick="rejectOrder(\'' + o.orderId + '\')"><i class="fas fa-times"></i> ' + t('reject') + '</button></div>' +
                 '</div>';
@@ -7845,14 +7854,87 @@ function sendToTelegram(order, callback) {
         } finally { saveBtn.disabled = false; }
     }
 
-    // ── Set payment method (Cash / QR Code) on a pending order before confirming ──
-    function setOrderPaymentMethod(oid, method) {
-        var order = null;
-        for (var i = 0; i < STATE.pendingOrders.length; i++) { if (STATE.pendingOrders[i].orderId === oid) { order = STATE.pendingOrders[i]; break; } }
-        if (!order) return;
-        order.paymentMethod = (method === 'qr') ? 'qr' : 'cash';
+    // =============================================
+    // PAYMENT: QR, Cash, or part QR + part Cash
+    // paymentMethod is 'qr', 'cash' or 'split'. For 'split', cashAmount is the cash
+    // part and QR is always the rest of the bill, so both parts add up to the total.
+    // =============================================
+    function _gkKh() { return STATE.language === 'kh'; }
+    function _gkCents(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+    // The cash and QR money of one order. gross = what the customer paid before any refund.
+    function gkPayParts(o, gross) {
+        if (gross == null) gross = (Number(o.total) || 0) + (o.status === 'partial_refund' || o.status === 'refunded' ? Number(o.refundAmount) || 0 : 0);
+        gross = _gkCents(gross);
+        if (o.paymentMethod === 'qr') return { cash: 0, qr: gross };
+        if (o.paymentMethod === 'split') { var c = Math.min(gross, Math.max(0, _gkCents(o.cashAmount))); return { cash: c, qr: _gkCents(gross - c) }; }
+        return { cash: gross, qr: 0 };
+    }
+    function gkRefundParts(r) { // which money a refund came out of
+        var o = r.originalOrder || {};
+        return gkPayParts({ paymentMethod: r.refundMethod || o.paymentMethod, cashAmount: r.refundMethod ? r.refundCash : o.cashAmount }, Number(r.refundAmount) || 0);
+    }
+    function gkPayText(o) { // plain text for exports
+        if (o.paymentMethod === 'split') { var p = gkPayParts(o); return 'QR $' + p.qr.toFixed(2) + ' + Cash $' + p.cash.toFixed(2); }
+        return o.paymentMethod === 'qr' ? 'QR Code' : 'Cash';
+    }
+    function gkPayLabel(o) {
+        if (o.paymentMethod === 'split') { var p = gkPayParts(o); return '📱 ' + t('qrCode') + ' $' + p.qr.toFixed(2) + ' + 💵 ' + t('cash') + ' $' + p.cash.toFixed(2); }
+        return o.paymentMethod === 'qr' ? '📱 ' + t('qrCode') : '💵 ' + t('cash');
+    }
+    // Why this order cannot be confirmed yet ('' = payment is fine)
+    function gkPayProblem(o) {
+        if (o.paymentMethod !== 'split') return '';
+        var c = _gkCents(o.cashAmount), tot = _gkCents(o.total);
+        if (!(c > 0 && c < tot)) return _gkKh() ? 'សូមបញ្ចូលចំនួនសាច់ប្រាក់ (តិចជាង $' + tot.toFixed(2) + ')' : 'Type the cash part (more than $0, less than $' + tot.toFixed(2) + ')';
+        return '';
+    }
+    function gkPayOptions(v) {
+        return '<option value="qr"' + (v === 'qr' ? ' selected' : '') + '>📱 ' + t('qrCode') + '</option>' +
+            '<option value="cash"' + (v === 'cash' ? ' selected' : '') + '>💵 ' + t('cash') + '</option>' +
+            '<option value="split"' + (v === 'split' ? ' selected' : '') + '>📱 ' + t('qrCode') + ' + 💵 ' + t('cash') + '</option>';
+    }
+    function gkSplitInputs(o) {
+        var id = escHtml(o.orderId);
+        return '<span style="display:inline-flex;align-items:center;gap:0.3rem;flex-wrap:wrap">💵 $<input type="number" inputmode="decimal" min="0" step="0.01" class="form-control" style="width:90px;padding:0.3rem 0.5rem;font-size:0.85rem" placeholder="' + (_gkKh() ? 'សាច់ប្រាក់' : 'Cash') + '" value="' + (o.cashAmount > 0 ? Number(o.cashAmount) : '') + '" oninput="setOrderCashAmount(\'' + id + '\', this.value)" onchange="setOrderCashAmount(\'' + id + '\', this.value, true)">' +
+            '<b id="payQr_' + id + '">' + gkSplitQrText(o) + '</b></span>';
+    }
+    // Starts at the full total and goes down as staff type the cash
+    function gkSplitQrText(o) {
+        if (_gkCents(o.cashAmount) >= _gkCents(o.total)) return '⚠️ ' + (_gkKh() ? 'លើសសរុប $' : 'Total is only $') + _gkCents(o.total).toFixed(2);
+        return '📱 QR $' + gkPayParts(o).qr.toFixed(2);
+    }
+    function gkFlagPayBox(oid) {
+        var el = document.getElementById('payBox_' + oid); if (!el) return;
+        el.style.boxShadow = '0 0 0 3px rgba(229,62,62,0.35)';
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    function _gkSavePendingPay(o) {
         saveOrders();
-        showToast((order.paymentMethod === 'qr' ? '📱 ' + t('qrCode') : '💵 ' + t('cash')) + ' — ' + oid, 'success');
+        // Also keep it on the server, so Refresh or another device doesn't lose the choice
+        if (db) db.collection('stores').doc(STATE.storeId).collection('orders').doc(o.orderId)
+            .update({ paymentMethod: o.paymentMethod, cashAmount: o.cashAmount || 0 })
+            .catch(function(e){ console.warn('Payment choice not synced yet:', o.orderId, e.message); });
+    }
+
+    // ── Set payment method on a pending order before confirming ──
+    function setOrderPaymentMethod(oid, method) {
+        var order = STATE.pendingOrders.find(function(x){ return x.orderId === oid; });
+        if (!order || ['qr', 'cash', 'split'].indexOf(method) < 0) return;
+        order.paymentMethod = method;
+        order.cashAmount = 0;
+        _gkSavePendingPay(order);
+        var q = document.getElementById('orderSearch');
+        renderPending(q ? q.value.trim() : '');
+        if (method === 'split') { var inp = document.querySelector('[id="payBox_' + oid + '"] input'); if (inp) inp.focus(); }
+        else showToast(gkPayLabel(order) + ' — ' + oid, 'success');
+    }
+    function setOrderCashAmount(oid, val, save) {
+        var order = STATE.pendingOrders.find(function(x){ return x.orderId === oid; });
+        if (!order) return;
+        order.cashAmount = Math.max(0, _gkCents(val));
+        var el = document.getElementById('payQr_' + oid);
+        if (el) el.textContent = gkSplitQrText(order);
+        if (save) _gkSavePendingPay(order);
     }
 
     function filterOrders() {
@@ -8232,7 +8314,7 @@ function sendToTelegram(order, callback) {
             .map(function(x) {
                 var o = STATE.confirmedOrders.find(function(c) { return c.orderId === x.orderId; });
                 return o || { orderId: x.orderId, orderDate: x.orderDate || '', customerName: x.customerName, customerPhone: x.customerPhone,
-                    total: x.total || 0, paymentMethod: x.paymentMethod, cart: x.cart || [], status: x.orderStatus || 'confirmed', _archivedStub: true };
+                    total: x.total || 0, paymentMethod: x.paymentMethod, cashAmount: x.cashAmount || 0, cart: x.cart || [], status: x.orderStatus || 'confirmed', _archivedStub: true };
             });
     }
     function toggleProblemFilter() {
@@ -8281,7 +8363,7 @@ function sendToTelegram(order, callback) {
                 openedAt: now, openedAtStr: new Date(now).toLocaleString(), openedBy: STATE.adminRole || '',
                 // Summary so the problem can still be shown if the order moves to the Archive
                 customerName: o.customerName || '', customerPhone: o.customerPhone || '', total: o.total || 0,
-                orderDate: o.orderDate || '', paymentMethod: o.paymentMethod || '', orderStatus: o.status || 'confirmed',
+                orderDate: o.orderDate || '', paymentMethod: o.paymentMethod || '', cashAmount: o.cashAmount || 0, orderStatus: o.status || 'confirmed',
                 cart: (o.cart || []).map(function(it) { return { name: it.name, size: it.size || '', quantity: it.quantity }; })
             };
         } else {
@@ -8360,7 +8442,7 @@ function sendToTelegram(order, callback) {
             var resolveBtn = issue ? '<button class="btn btn-success" onclick="openResolveProblem(\'' + o.orderId + '\')"><i class="fas fa-check"></i> ' + t('resolveBtn') + '</button>' : '';
             h += '<div class="order-card-mini ' + (o.status||'') + '">' +
                 '<div class="oc-head"><div class="oc-id">' + statusIcon + ' ' + escHtml(o.orderId) + statusLabel + '<br><span style="font-weight:400;color:var(--gray)">' + escHtml(o.orderDate||o.confirmedAt||'') + '</span></div><div class="oc-total">$' + (o.total||0).toFixed(2) + discBadge2 + '</div></div>' +
-                '<div class="oc-info">👤 ' + escHtml(o.customerName||'N/A') + ' · 📞 ' + escHtml(o.customerPhone||'') + ' · ' + (o.paymentMethod === 'qr' ? '📱 ' + t('qrCode') : '💵 ' + t('cash')) + '</div>' +
+                '<div class="oc-info">👤 ' + escHtml(o.customerName||'N/A') + ' · 📞 ' + escHtml(o.customerPhone||'') + ' · ' + gkPayLabel(o) + '</div>' +
                 '<div class="oc-items">' + escHtml(itemsSummary) + '</div>' + issueHtml +
                 (((ok || isPartialRefund) && !o._archivedStub) ? '<div class="oc-actions"><button class="btn btn-receipt" onclick="printReceipt(\'' + o.orderId + '\')"><i class="fas fa-print"></i> ' + t('printBill') + '</button><button class="btn btn-danger" onclick="refundOrder(\'' + o.orderId + '\')"><i class="fas fa-undo"></i> ' + (isPartialRefund ? t('moreRefund') : t('refund')) + '</button>' + problemBtn + resolveBtn + '</div>' : (resolveBtn ? '<div class="oc-actions">' + ((ok || isPartialRefund) ? '<button class="btn btn-danger" onclick="refundOrder(\'' + o.orderId + '\')"><i class="fas fa-undo"></i> ' + (isPartialRefund ? t('moreRefund') : t('refund')) + '</button>' : '') + resolveBtn + '</div>' : '')) +
                 '</div>';
@@ -8697,7 +8779,12 @@ function sendToTelegram(order, callback) {
         html += '<div class="row"><span class="lbl">' + L('Date', 'កាលបរិច្ឆេទ') + '</span><span>' + (order.orderDate||'') + '</span></div>';
         html += '<div class="row"><span class="lbl">' + L('Shipping', 'ការដឹកជញ្ជូន') + '</span><span>' + (order.shippingMethod||'N/A') + '</span></div>';
         if (order.status === 'confirmed' || order.status === 'partial_refund') {
-            html += '<div class="row"><span class="lbl">' + L('Payment', 'ការទូទាត់') + '</span><span>' + (order.paymentMethod === 'qr' ? '📱 ' + L('QR Code', 'ស្កេន QR') : '💵 ' + L('Cash', 'សាច់ប្រាក់')) + '</span></div>';
+            html += '<div class="row"><span class="lbl">' + L('Payment', 'ការទូទាត់') + '</span><span>' + (order.paymentMethod === 'split' ? '📱 ' + L('QR', 'QR') + ' + 💵 ' + L('Cash', 'សាច់ប្រាក់') : order.paymentMethod === 'qr' ? '📱 ' + L('QR Code', 'ស្កេន QR') : '💵 ' + L('Cash', 'សាច់ប្រាក់')) + '</span></div>';
+            if (order.paymentMethod === 'split' && order.status === 'confirmed') {
+                var rp = gkPayParts(order);
+                html += '<div class="row"><span class="lbl">📱 ' + L('QR Code', 'ស្កេន QR') + '</span><span>$' + rp.qr.toFixed(2) + '</span></div>';
+                html += '<div class="row"><span class="lbl">💵 ' + L('Cash', 'សាច់ប្រាក់') + '</span><span>$' + rp.cash.toFixed(2) + '</span></div>';
+            }
         }
         html += '<hr class="dash">';
         html += '<div class="row"><span class="lbl">' + L('Name', 'ឈ្មោះ') + '</span><span>' + (order.customerName||'N/A') + '</span></div>';
@@ -10362,13 +10449,14 @@ function sendToTelegram(order, callback) {
         var cashTotal = 0, cashCount = 0, qrTotal = 0, qrCount = 0;
         for (var pm = 0; pm < sales.length; pm++) {
             var pmOrder = sales[pm];
-            if (pmOrder.paymentMethod === 'qr') { qrTotal += reportGrossTotal(pmOrder); qrCount++; }
-            else { cashTotal += reportGrossTotal(pmOrder); cashCount++; }
+            var pmPart = gkPayParts(pmOrder, reportGrossTotal(pmOrder)); // an order paid half and half counts in both
+            qrTotal += pmPart.qr; cashTotal += pmPart.cash;
+            if (pmOrder.paymentMethod === 'qr' || pmOrder.paymentMethod === 'split') qrCount++;
+            if (pmOrder.paymentMethod !== 'qr') cashCount++;
         }
         for (var pr = 0; pr < _reportRefunds.length; pr++) {
-            var prRef = _reportRefunds[pr], prAmt = Number(prRef.refundAmount) || 0;
-            if (prRef.originalOrder && prRef.originalOrder.paymentMethod === 'qr') qrTotal -= prAmt;
-            else cashTotal -= prAmt;
+            var prPart = gkRefundParts(_reportRefunds[pr]);
+            qrTotal -= prPart.qr; cashTotal -= prPart.cash;
         }
         var cashTotalEl = document.getElementById('reportCashTotal');
         var cashCountEl = document.getElementById('reportCashCount');
@@ -11572,8 +11660,10 @@ function sendToTelegram(order, callback) {
         var cashTotal = 0, cashCount = 0, qrTotal = 0, qrCount = 0;
         for (var pm = 0; pm < salesAll.length; pm++) {
             var pmOrder = salesAll[pm];
-            if (pmOrder.paymentMethod === 'qr') { qrTotal += reportGrossTotal(pmOrder); qrCount++; }
-            else { cashTotal += reportGrossTotal(pmOrder); cashCount++; }
+            var pmPart = gkPayParts(pmOrder, reportGrossTotal(pmOrder)); // an order paid half and half counts in both
+            qrTotal += pmPart.qr; cashTotal += pmPart.cash;
+            if (pmOrder.paymentMethod === 'qr' || pmOrder.paymentMethod === 'split') qrCount++;
+            if (pmOrder.paymentMethod !== 'qr') cashCount++;
         }
 
         var csv = 'GOAT KIDS Sales Report\n';
@@ -11640,7 +11730,7 @@ function sendToTelegram(order, callback) {
                 var ord = sortedOrders[f];
                 var oCart = ord.cart || [];
                 var oDate = formatDate(new Date(ord.confirmedTimestamp || ord.timestamp || Date.now()));
-                var payLbl = ord.paymentMethod === 'qr' ? 'QR Code' : 'Cash';
+                var payLbl = gkPayText(ord);
                 if (!oCart.length) {
                     csv += [
                         escCSV(ord.orderId), escCSV(oDate), escCSV(ord.customerName||''), escCSV(ord.customerPhone||''),
@@ -11887,6 +11977,9 @@ function sendToTelegram(order, callback) {
         if (cBtn) { cBtn.disabled = false; cBtn.innerHTML = '<i class="fas fa-undo"></i> Confirm Refund'; }
         document.getElementById('refundAmountOverride').value = '';
         document.getElementById('refundReason').value = 'Customer return';
+        document.getElementById('refundMethod').value = '';
+        document.getElementById('refundSplitRow').style.display = 'none';
+        document.getElementById('refundMethodRow').style.display = order.paymentMethod === 'split' ? '' : 'none'; // paid half and half: staff say how the money went back
         document.getElementById('refundReasonCustom').value = '';
         var shippingRow = document.getElementById('refundShippingRow');
         var shippingCb = document.getElementById('refundIncludeShipping');
@@ -11936,15 +12029,27 @@ function sendToTelegram(order, callback) {
         // Clear override when items change
         var override = document.getElementById('refundAmountOverride');
         if (!override.value) override.placeholder = 'Leave empty to use $' + refundTotal.toFixed(2);
+        refundMethodChanged();
     }
 
     function onRefundAmountOverride() {
         var val = parseFloat(document.getElementById('refundAmountOverride').value);
         if (!isNaN(val) && val > 0) {
             document.getElementById('refundTotal').textContent = '$' + val.toFixed(2);
+            refundMethodChanged();
         } else {
             recalcRefundTotal();
         }
+    }
+
+    // Money given back as QR + Cash: staff type the cash, the rest is QR (same as at payment)
+    function refundMethodChanged(picked) {
+        var split = document.getElementById('refundMethod').value === 'split', inp = document.getElementById('refundCash');
+        document.getElementById('refundSplitRow').style.display = split ? 'flex' : 'none';
+        if (!split || !_refundState.order) return;
+        var amt = parseFloat(document.getElementById('refundTotal').textContent.replace('$', '')) || 0;
+        if (picked) inp.value = Math.min(Number(_refundState.order.cashAmount) || 0, amt) || ''; // starts with the cash the customer paid
+        document.getElementById('refundQrPart').textContent = gkSplitQrText({ paymentMethod: 'split', cashAmount: inp.value, total: amt });
     }
 
     function closeRefundModal() {
@@ -11985,6 +12090,11 @@ function sendToTelegram(order, callback) {
             ? overrideVal
             : parseFloat(document.getElementById('refundTotal').textContent.replace('$',''));
         if (isNaN(refundAmount) || refundAmount <= 0) { showToast('Invalid refund amount', 'error'); return; }
+
+        var refundMethod = order.paymentMethod === 'split' ? document.getElementById('refundMethod').value : (order.paymentMethod === 'qr' ? 'qr' : 'cash');
+        if (!refundMethod) { showToast(_gkKh() ? 'សូមជ្រើសរើសរបៀបសងលុយវិញ៖ សាច់ប្រាក់ QR ឬទាំងពីរ' : 'Choose how the money was given back: Cash, QR or both', 'error'); return; }
+        var refundCash = refundMethod === 'split' ? _gkCents(document.getElementById('refundCash').value) : 0;
+        if (refundMethod === 'split' && !(refundCash > 0 && refundCash < _gkCents(refundAmount))) { showToast((_gkKh() ? 'សូមបញ្ចូលសាច់ប្រាក់ដែលសងវិញ (តិចជាង $' : 'Type the cash given back (less than $') + refundAmount.toFixed(2) + ')', 'error'); return; }
 
         // Get reason
         var reason = document.getElementById('refundReason').value;
@@ -12032,6 +12142,8 @@ function sendToTelegram(order, callback) {
             orderId: order.orderId,
             originalOrder: JSON.parse(JSON.stringify(order)),
             refundAmount: refundAmount,
+            refundMethod: refundMethod,
+            refundCash: refundCash,
             refundReason: reason,
             refundDate: new Date().toLocaleString(),
             refundTimestamp: Date.now(),
@@ -12424,6 +12536,7 @@ function sendToTelegram(order, callback) {
                 '<b style="flex-shrink:0">$' + Math.max(0, price * qty - disc).toFixed(2) + '</b></div>';
         });
         h += '<div style="padding-top:6px">';
+        if (o.status !== 'rejected') h += '<div>' + gkPayLabel(o) + '</div>';
         if (o.customerAddress) h += '<div>🏠 ' + hl(o.customerAddress) + '</div>';
         if (o.shippingMethod) h += '<div>🚚 ' + escHtml(o.shippingMethod) + '</div>';
         if (o.rejectionReason) h += '<div>📝 ' + escHtml(o.rejectionReason) + '</div>';
@@ -12630,7 +12743,7 @@ function sendToTelegram(order, callback) {
                     escCSV(o.customerPhone || ''),
                     escCSV(o.customerCity || ''),
                     escCSV(o.customerAddress || ''),
-                    (o.paymentMethod === 'qr' ? 'QR Code' : 'Cash'),
+                    gkPayText(o),
                     escCSV(it.name),
                     escCSV(it.size || ''),
                     it.quantity,
@@ -12659,7 +12772,7 @@ function sendToTelegram(order, callback) {
                 var it = o.cart[j];
                 var sub = (it.subtotal != null ? it.subtotal : (it.price * it.quantity)) || 0;
                 var disc = it.discountAmt || 0;
-                csv += [escCSV(o.orderId), escCSV(o.orderDate), escCSV(o.status), escCSV(o.shippingMethod || ''), escCSV(o.customerName), escCSV(o.customerPhone), escCSV(o.customerCity || ''), escCSV(o.customerAddress), (o.paymentMethod === 'qr' ? 'QR Code' : 'Cash'), escCSV(it.name), escCSV(it.size), it.quantity, it.price.toFixed(2), disc.toFixed(2), sub.toFixed(2), (j === 0 ? o.total.toFixed(2) : '')].join(',') + '\n';
+                csv += [escCSV(o.orderId), escCSV(o.orderDate), escCSV(o.status), escCSV(o.shippingMethod || ''), escCSV(o.customerName), escCSV(o.customerPhone), escCSV(o.customerCity || ''), escCSV(o.customerAddress), gkPayText(o), escCSV(it.name), escCSV(it.size), it.quantity, it.price.toFixed(2), disc.toFixed(2), sub.toFixed(2), (j === 0 ? o.total.toFixed(2) : '')].join(',') + '\n';
             }
         }
         dlCSV(csv, 'GOAT_KIDS_Pending_' + new Date().toISOString().slice(0,10) + '.csv');
