@@ -1908,6 +1908,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                         <input type="checkbox" id="refundIncludeShipping" onchange="recalcRefundTotal()">
                         <label for="refundIncludeShipping" style="font-size:0.82rem;margin:0">Also refund delivery fee (<span id="refundShippingFeeAmt">$0.00</span>)</label>
                     </div>
+                    <div id="refundPaidNote" style="display:none;font-size:0.85rem;margin-bottom:4px;color:#b7791f;font-weight:600"></div>
                     <div style="display:flex;justify-content:space-between;font-size:1rem;font-weight:700;border-top:1px solid var(--gray-light);padding-top:6px;margin-top:4px">
                         <span>Refund Total:</span>
                         <span id="refundTotal" style="color:var(--danger)">$0.00</span>
@@ -1917,6 +1918,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                         <input type="number" id="refundAmountOverride" class="form-control" min="0" step="0.01" placeholder="Leave empty to use calculated total" style="font-size:0.85rem" oninput="onRefundAmountOverride()">
                     </div>
                 </div>
+                <div id="refundCouponBox" style="display:none;margin-top:0.75rem;padding:0.7rem;border-radius:8px;font-size:0.88rem;line-height:1.5"></div>
                 <div style="display:flex;gap:0.5rem;margin-top:1rem">
                     <button class="btn btn-outline" onclick="closeRefundModal()" style="flex:1">Cancel</button>
                     <button class="btn btn-danger" id="refundConfirmBtn" onclick="confirmRefund()" style="flex:2"><i class="fas fa-undo"></i> Confirm Refund</button>
@@ -12175,6 +12177,11 @@ function sendToTelegram(order, callback) {
         var shippingFee = order.shipping || 0;
         var includeShipping = document.getElementById('refundIncludeShipping') && document.getElementById('refundIncludeShipping').checked;
         var refundTotal = Math.max(0, subtotal - discountTotal + (includeShipping ? shippingFee : 0));
+        var paidMax = gkRefundMax(order, includeShipping), cut = paidMax < refundTotal - 0.004;
+        if (cut) refundTotal = paidMax; // a coupon reward was used: give back only what was really paid
+        var paidNote = document.getElementById('refundPaidNote');
+        paidNote.style.display = cut ? '' : 'none';
+        if (cut) paidNote.textContent = _gkKh() ? 'អតិថិជនបានប្រើរង្វាន់គូប៉ុង។ សងវិញបានត្រឹម $' + paidMax.toFixed(2) + ' ដែលបានបង់ពិត។' : 'A coupon reward was used. Only the $' + paidMax.toFixed(2) + ' really paid can be given back.';
         document.getElementById('refundItemsSubtotal').textContent = '$' + subtotal.toFixed(2);
         document.getElementById('refundDiscountAmt').textContent = '-$' + discountTotal.toFixed(2);
         document.getElementById('refundTotal').textContent = '$' + refundTotal.toFixed(2);
@@ -12182,6 +12189,89 @@ function sendToTelegram(order, callback) {
         var override = document.getElementById('refundAmountOverride');
         if (!override.value) override.placeholder = 'Leave empty to use $' + refundTotal.toFixed(2);
         refundMethodChanged();
+        gkRefundCouponBox();
+    }
+
+    // The most that can be given back = what the customer really paid and has not got back yet
+    function gkRefundMax(order, withShipping) {
+        if (order.total == null || !isFinite(order.total)) return Infinity;
+        return Math.max(0, Math.round((Number(order.total) - (withShipping ? 0 : (Number(order.shipping) || 0))) * 100) / 100);
+    }
+    // ── Coupon lock: the coupons an item earned must still be there when the item comes back ──
+    // take = coupons this refund takes away, back = used coupons it returns (full refund only)
+    function gkRefundCoupons(order) {
+        if (!order || !order.phoneKey || !(Number(order.points) > 0) || !gkCouponCounted(order) || !gkPtsOnFor(order.phoneKey)) return { take: 0, back: 0 };
+        var qtys = document.querySelectorAll('.refund-item-qty'), rest = (order.cart || []).map(function (it) { return Object.assign({}, it); });
+        document.querySelectorAll('.refund-item-cb').forEach(function (cb, i) {
+            var it = rest[parseInt(cb.getAttribute('data-idx'))];
+            if (cb.checked && it) it.quantity -= Math.min(parseInt(qtys[i].value) || 1, it.quantity);
+        });
+        rest = rest.filter(function (it) { return it.quantity > 0; });
+        if (!rest.length) return { take: Number(order.points), back: Number(order.voucherPoints) || 0 };
+        var left = gkOrderCoupons({ cart: rest, voucherDiscount: order.voucherDiscount }, Number(_gkPointsRules.rate) || 0);
+        return { take: Math.max(0, Number(order.points) - left), back: 0 };
+    }
+    function _gkRefundRef(order) {
+        return _refundState.archived ? db.collection('archivedOrders').doc(order.orderId) : db.collection('stores').doc(STATE.storeId).collection('orders').doc(order.orderId);
+    }
+    // -> { state: 'none' | 'ok' | 'locked' | 'open' (unlocked by the master account) | 'error', need, have }
+    async function gkRefundCheck(order) {
+        var c = gkRefundCoupons(order);
+        if (!c.take) return { state: 'none', need: 0, have: 0 };
+        try {
+            var tok = await auth.currentUser.getIdToken();
+            var r = await fetch(GK_LOYALTY_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'staffLookup', idToken: tok, phone: order.phoneKey }) });
+            var d = await r.json();
+            if (!d || !d.ok) return { state: 'error', need: c.take, have: 0 };
+            if (!d.enabled) return { state: 'none', need: 0, have: 0 };
+            var have = (Number(d.points) || 0) + c.back, res = { state: have >= c.take ? 'ok' : 'locked', need: c.take, have: have };
+            if (res.state === 'locked') {
+                var sn = await _gkRefundRef(order).get(), un = sn.exists ? Number(sn.data().refundUnlock) || 0 : 0;
+                if (un && Date.now() - un < 24 * 3600e3) res.state = 'open';
+            }
+            return res;
+        } catch (e) { console.warn('Refund coupon check failed:', e && e.message); return { state: 'error', need: c.take, have: 0 }; }
+    }
+    function gkRefundCouponShow(k) {
+        var box = document.getElementById('refundCouponBox'), btn = document.getElementById('refundConfirmBtn'), KH = _gkKh(), master = isMasterUser();
+        var stop = (k.state === 'locked' || k.state === 'error' || k.state === 'wait') && !master;
+        if (btn && !_refundState.busy) { btn.disabled = stop; btn.style.opacity = stop ? '0.45' : ''; }
+        box.style.display = k.state === 'none' ? 'none' : '';
+        if (k.state === 'none') return;
+        var red = k.state === 'locked' || k.state === 'error';
+        box.style.background = red ? '#fff5f5' : '#fffbea'; box.style.border = '1px solid ' + (red ? '#fc8181' : '#f6e05e');
+        var h;
+        if (k.state === 'wait') h = KH ? 'កំពុងពិនិត្យគូប៉ុង…' : 'Checking coupons…';
+        else if (k.state === 'error') h = (KH ? '📶 មិនអាចពិនិត្យគូប៉ុងបានទេ។ សូមពិនិត្យអ៊ីនធឺណិត។' : '📶 Could not check the coupons. Check the internet.') + '<br><button type="button" class="btn btn-outline btn-small" style="margin-top:6px" onclick="gkRefundCouponBox()">' + (KH ? 'ព្យាយាមម្តងទៀត' : 'Try again') + '</button>';
+        else if (k.state === 'ok') h = KH ? 'ដកគូប៉ុងវិញ ' + k.need + ' (អតិថិជនមាន ' + k.have + ')' : 'Takes back ' + k.need + ' coupons (customer has ' + k.have + ')';
+        else if (k.state === 'open') h = KH ? '🔓 ម្ចាស់ហាងបានដោះសោរួចហើយ។ អាចសងលុយបាន។' : '🔓 Unlocked by the master account. You can refund now.';
+        else {
+            h = '<b>' + (KH ? '🔒 មិនអាចសងលុយបានទេ' : '🔒 Refund locked') + '</b><br>' + (KH ? 'ត្រូវការ ' + k.need + ' គូប៉ុង ប៉ុន្តែអតិថិជនមានតែ ' + k.have + '។' : 'Needs ' + k.need + ' coupons, customer has only ' + k.have + '.') + '<br>';
+            if (!master) h += KH ? 'សូមលក់ទំនិញថ្មីជាមុនសិន ដោយប្រើលេខទូរស័ព្ទដដែល ឬសួរម្ចាស់ហាង។' : 'Sell the new item first with the same phone number, or ask the owner.';
+            else h += (KH ? 'អ្នកជាម្ចាស់ហាង៖ អាចសងលុយដោយខ្លួនឯង ឬដោះសោឱ្យបុគ្គលិក។' : 'You are the master account: refund it yourself, or unlock it for staff.') + '<br><button type="button" class="btn btn-small" style="margin-top:6px;background:#d69e2e;color:#fff" onclick="gkRefundUnlock()">🔓 ' + (KH ? 'ដោះសោឱ្យបុគ្គលិក' : 'Unlock for staff') + '</button>';
+        }
+        box.innerHTML = h;
+    }
+    var _gkRefundSeq = 0, _gkRefundTimer = null;
+    function gkRefundCouponBox() {
+        var order = _refundState.order, seq = ++_gkRefundSeq;
+        clearTimeout(_gkRefundTimer);
+        if (!gkRefundCoupons(order).take) { gkRefundCouponShow({ state: 'none' }); return; }
+        gkRefundCouponShow({ state: 'wait' });
+        _gkRefundTimer = setTimeout(async function () {
+            var k = await gkRefundCheck(order);
+            if (seq === _gkRefundSeq && _refundState.order === order) gkRefundCouponShow(k);
+        }, 250);
+    }
+    async function gkRefundUnlock() {
+        var order = _refundState.order;
+        if (!order || !isMasterUser()) { showToast('Only the master account can unlock this', 'error'); return; }
+        try {
+            await _gkRefundRef(order).set({ refundUnlock: Date.now() }, { merge: true });
+            logActivity('Refund unlocked', order.orderId + ' (not enough coupons)');
+            showToast(_gkKh() ? 'បានដោះសោ។ បុគ្គលិកអាចសងលុយបានក្នុងរយៈពេល 24 ម៉ោង' : 'Unlocked. Staff can refund this order in the next 24 hours', 'success');
+            gkRefundCouponBox();
+        } catch (e) { showToast('Could not unlock: ' + (e && e.message), 'error'); }
     }
 
     function onRefundAmountOverride() {
@@ -12241,12 +12331,28 @@ function sendToTelegram(order, callback) {
         var refundAmount = !isNaN(overrideVal) && overrideVal > 0
             ? overrideVal
             : parseFloat(document.getElementById('refundTotal').textContent.replace('$',''));
-        if (isNaN(refundAmount) || refundAmount <= 0) { showToast('Invalid refund amount', 'error'); return; }
+        var withShip = !!(document.getElementById('refundIncludeShipping') && document.getElementById('refundIncludeShipping').checked);
+        var paidMax = gkRefundMax(order, withShip);
+        // $0 is right only when a coupon reward paid for everything that is left
+        if (isNaN(refundAmount) || refundAmount < 0 || (refundAmount === 0 && paidMax > 0)) { showToast('Invalid refund amount', 'error'); return; }
+        if (refundAmount > paidMax + 0.004) { showToast(_gkKh() ? 'អតិថិជនបានបង់តែ $' + paidMax.toFixed(2) + '។ មិនអាចសងលើសនេះបានទេ' : 'The customer paid only $' + paidMax.toFixed(2) + '. You cannot give back more', 'error'); return; }
 
         var refundMethod = order.paymentMethod === 'split' ? document.getElementById('refundMethod').value : (order.paymentMethod === 'qr' ? 'qr' : 'cash');
         if (!refundMethod) { showToast(_gkKh() ? 'សូមជ្រើសរើសរបៀបសងលុយវិញ៖ សាច់ប្រាក់ QR ឬទាំងពីរ' : 'Choose how the money was given back: Cash, QR or both', 'error'); return; }
         var refundCash = refundMethod === 'split' ? _gkCents(document.getElementById('refundCash').value) : 0;
         if (refundMethod === 'split' && !(refundCash > 0 && refundCash < _gkCents(refundAmount))) { showToast((_gkKh() ? 'សូមបញ្ចូលសាច់ប្រាក់ដែលសងវិញ (តិចជាង $' : 'Type the cash given back (less than $') + refundAmount.toFixed(2) + ')', 'error'); return; }
+
+        // Coupons: ask the server again right now (they may have been used a minute ago)
+        _refundState.busy = true;
+        var cpn = await gkRefundCheck(order);
+        if (_refundState.order !== order) return; // window was closed meanwhile
+        _refundState.busy = false;
+        gkRefundCouponShow(cpn);
+        var cpnShort = cpn.state === 'locked' || cpn.state === 'open' ? cpn.need - cpn.have : 0;
+        if ((cpn.state === 'locked' || cpn.state === 'error') && !isMasterUser()) {
+            showToast(cpn.state === 'locked' ? (_gkKh() ? '🔒 គូប៉ុងមិនគ្រប់ មិនអាចសងលុយបានទេ' : '🔒 Not enough coupons, refund locked') : (_gkKh() ? '📶 មិនអាចពិនិត្យគូប៉ុងបានទេ សូមព្យាយាមម្តងទៀត' : '📶 Could not check the coupons, try again'), 'error');
+            return;
+        }
 
         // Get reason
         var reason = document.getElementById('refundReason').value;
@@ -12263,6 +12369,8 @@ function sendToTelegram(order, callback) {
             (shippingFeeRefunded > 0 ? '\n\nDelivery fee also refunded: $' + shippingFeeRefunded.toFixed(2) : '') +
             '\n\nRefund: $' + refundAmount.toFixed(2) + '\nReason: ' + reason;
         confirmText += '\nPhotos: ' + refundItems.length + ' (one per item)';
+        if (cpnShort > 0) confirmText += '\n\n🔓 Not enough coupons: short ' + cpnShort + '. Refund anyway?';
+        if (cpn.state === 'error') confirmText += '\n\n📶 The coupons could not be checked. Refund anyway?';
         if (!confirm(confirmText)) return;
 
         // Upload the refund photos BEFORE anything is changed, so a failed upload
@@ -12305,6 +12413,7 @@ function sendToTelegram(order, callback) {
             cart: refundItems,  // only refunded items
             isPartial: refundItems.length < order.cart.length,
             shippingFeeRefunded: shippingFeeRefunded,
+            couponShort: cpnShort,                          // coupons missing when the master account let it through
             refundPhotos: photoResult.urls,                 // staff photos (Firebase Storage links)
             refundPhotosEmbedded: photoResult.embedded      // only if Storage upload failed
         };
@@ -12347,6 +12456,7 @@ function sendToTelegram(order, callback) {
         order.refundedAt = new Date().toLocaleString();
         order.refundAmount = (order.refundAmount || 0) + refundAmount; // accumulate if multiple refunds
         order.refundReason = reason;
+        order.refundUnlock = 0; // an unlock is good for one refund
 
         // Archived order: save the order and the refund record together, and only if nobody refunded it meanwhile.
         // This happens BEFORE stock goes back, so a failed save changes nothing.
@@ -12462,6 +12572,7 @@ function sendToTelegram(order, callback) {
             (shippingFeeRefunded > 0 ? '🚚 Delivery fee also refunded: $' + shippingFeeRefunded.toFixed(2) + '\n' : '') +
             '📦 Refunded items:\n' + itemLines + '\n' +
             '📝 Reason: ' + reason + '\n' +
+            (cpnShort > 0 ? '🔓 Coupon lock opened by the master account (short ' + cpnShort + ')\n' : '') +
             '🕐 ' + new Date().toLocaleString();
         if (photoResult.embedded.length) refundCaption += '\n📷 ' + photoResult.embedded.length + ' refund photo(s) saved in the app (upload failed)';
         // Staff refund photos first, then the product photos (Telegram max 10)
