@@ -250,6 +250,7 @@
         .product-main-image{width:100%;height:100%;object-fit:cover;transition:transform 0.5s ease}
         .product-image-container:hover .product-main-image{transform:scale(1.15)}
         .product-badge{position:absolute;top:0.75rem;right:0.75rem;padding:0.3rem 0.8rem;border-radius:2rem;font-size:0.75rem;font-weight:600;color:#fff;z-index:3}
+        .badge-coupon{background:#d69e2e}.cart-coupon{font-size:0.7rem;background:#fefcbf;color:#975a16;border-radius:4px;padding:1px 5px;font-weight:700}
         .price-old{text-decoration:line-through;color:#a0aec0;font-weight:500;font-size:0.8em;margin-right:6px}.price-promo{color:#e53e3e}.promo-off{display:inline-block;font-size:0.62em;font-weight:700;color:#fff;background:#e53e3e;border-radius:4px;padding:1px 5px;margin-left:5px;vertical-align:middle}.badge-promo{background:#e53e3e}.badge-new{background:var(--success)}.badge-sale{background:var(--secondary)}.badge-low{background:var(--warning);color:var(--dark)}
         .product-info{padding:0.75rem}.product-category{display:inline-block;background:var(--primary-light);color:var(--primary-dark);padding:0.15rem 0.5rem;border-radius:2rem;font-size:0.7rem;margin-bottom:0.3rem}
         .product-title{font-size:0.95rem;font-weight:600;margin-bottom:0.15rem}
@@ -1176,7 +1177,7 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                                 <span style="font-weight:600" id="pointsQrState">…</span>
                             </label>
                             <p style="font-size:0.8rem;color:var(--gray);margin-top:0.4rem">When ON, every confirmed sale with a phone number earns points, and receipts print a small QR. Scanning it opens the Goat Kids mini app in Telegram with the customer's points. When OFF, no points are earned and no QR prints. Applies to all stores and devices. Only the master account can change this.</p>
-                            <div style="margin-top:0.6rem"><small style="display:block">Coupons per $1 spent</small><small style="display:block;color:var(--gray)">0.1 = 1 coupon for every $10</small><input type="number" id="ptsRate" class="form-control" min="0" step="0.05" value="0.1" style="width:100%;max-width:200px;margin-top:4px"></div>
+                            <div style="margin-top:0.6rem"><small style="display:block">Coupons per $1 spent</small><small style="display:block;color:var(--gray)">0.1 = 1 coupon for every $10. Only full-price items count: discounted items and delivery give no coupons.</small><input type="number" id="ptsRate" class="form-control" min="0" step="0.05" value="0.1" style="width:100%;max-width:200px;margin-top:4px"></div>
                             <div style="margin-top:0.8rem">
                                 <div style="display:grid;grid-template-columns:70px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center">
                                     <small style="font-weight:700">Reward</small><small style="font-weight:700">Coupons needed</small><small style="font-weight:700">Dollars off ($)</small>
@@ -1188,8 +1189,18 @@ src="https://www.facebook.com/tr?id=545753881872487&ev=PageView&noscript=1"
                             <button class="btn btn-primary btn-small" style="margin-top:0.8rem" onclick="savePointsRules()"><i class="fas fa-save"></i> Save coupon rules</button>
                             <div style="margin-top:0.9rem;padding:0.7rem;border:1px dashed var(--gray-light,#cbd5e0);border-radius:10px">
                                 <div style="font-weight:700" id="couponStartState">…</div>
-                                <p style="font-size:0.78rem;color:var(--gray);margin:0.3rem 0 0.5rem">Coupons count from the start day (the whole day counts). Set the rules above first, save, then press Start once.</p>
-                                <button class="btn btn-success btn-small" id="couponStartBtn" onclick="startCoupons()"><i class="fas fa-play"></i> Start coupons today</button>
+                                <div id="couponTestBox" style="margin-top:0.7rem;padding:0.7rem;border-radius:10px;background:#fffbea;border:1px solid #f6e05e">
+                                    <b>🟡 TEST</b> <small style="color:var(--gray)">— only this phone number has coupons</small>
+                                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input type="tel" id="couponTestPhone" class="form-control" placeholder="Your phone number" style="flex:1;min-width:150px">
+                                    <button class="btn btn-small" id="couponTestBtn" style="background:#d69e2e;color:#fff" onclick="couponTestSet(!(_gkPointsRules.test))"></button></div>
+                                    <div id="couponTestMore" style="display:none;margin-top:8px"><button class="btn btn-outline btn-small" onclick="couponTestBonus()">🎟 +20 test coupons</button> <span id="couponTestInfo" style="font-size:0.8rem"></span></div>
+                                </div>
+                                <div id="couponLiveBox" style="margin-top:0.7rem;padding:0.7rem;border-radius:10px;background:#f0fff4;border:1px solid #9ae6b4">
+                                    <b>🟢 LIVE</b> <small style="color:var(--gray)">— all customers, from the date you choose (the whole day counts)</small>
+                                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input type="date" id="couponLiveDate" class="form-control" style="flex:1;min-width:150px">
+                                    <button class="btn btn-success btn-small" id="couponStartBtn" onclick="startCoupons()"></button>
+                                    <button class="btn btn-outline btn-small" id="couponCancelBtn" style="display:none" onclick="cancelCouponStart()">Cancel start</button></div>
+                                </div>
                             </div>
                         </div>
                         <!-- Store Info -->
@@ -3119,7 +3130,7 @@ function sendToTelegram(order, callback) {
             if (priceEl) {
                 priceEl.innerHTML = discAmt > 0
                     ? '<s style="color:#aaa">$' + itemTotal.toFixed(2) + '</s> <b style="color:var(--success)">$' + finalPrice.toFixed(2) + '</b> <span style="font-size:0.7rem;background:#d4edda;color:#155724;border-radius:4px;padding:1px 5px">-$' + discAmt.toFixed(2) + '</span>'
-                    : '$' + item.price.toFixed(2) + ' each';
+                    : '$' + item.price.toFixed(2) + ' each' + (gkCouponShow() && gkLineEarns(item) ? ' <span class="cart-coupon">' + gkCouponWord() + '</span>' : '');
             }
             if (totalEl) {
                 totalEl.textContent = '$' + finalPrice.toFixed(2);
@@ -3333,7 +3344,7 @@ function sendToTelegram(order, callback) {
             discount: disc, discountType: discountType, discountValue: discountValue,
             total: total
         };
-        if (_vInfo) { order.voucherDiscount = _vAmt; order.voucherPoints = _vInfo.points; order.phoneKey = _vInfo.phoneKey; }
+        if (_vInfo) { order.voucherDiscount = _vAmt; order.voucherPoints = _vInfo.points; order.phoneKey = _vInfo.phoneKey; if (gkIsTestPhone(_vInfo.phoneKey)) order.couponTest = true; }
         if (_vInfo && typeof gkVoucherClear === 'function') gkVoucherClear();
         try { if (typeof gkTgAddToOrder === 'function') gkTgAddToOrder(order); } catch (e) { console.warn('Telegram order info skipped:', e); }
 
@@ -6657,6 +6668,7 @@ function sendToTelegram(order, callback) {
             else if (total > 0) { bd = 'badge-low'; bt = 'LOW'; sc = 'low-stock'; st = 'Low Stock'; }
             else { bd = 'badge-sale'; bt = 'SOLD'; sc = 'out-of-stock'; st = 'Out of Stock'; }
             if (total > 0 && promoPriceOf(p) != null) { bd = 'badge-promo'; bt = 'SALE -' + promoOffPct(p) + '%'; }
+            else if (total > 0 && gkCouponShow()) { bd = 'badge-coupon'; bt = gkCouponWord(); }
             var sz = '';
             if (p.sizes && p.sizes.length) {
                 sz = '<div class="size-selector"><label class="size-label">Size:</label><div class="size-options">';
@@ -7017,7 +7029,7 @@ function sendToTelegram(order, callback) {
                 '<div id="item-price-' + i + '" style="font-size:0.82rem">' +
                     (discAmt > 0
                         ? '<s style="color:#aaa">$' + tt.toFixed(2) + '</s> <b style="color:var(--success)">$' + finalPrice.toFixed(2) + '</b> <span style="font-size:0.7rem;background:#d4edda;color:#155724;border-radius:4px;padding:1px 5px">-$' + discAmt.toFixed(2) + '</span>'
-                        : '$' + it.price.toFixed(2) + ' each') +
+                        : '$' + it.price.toFixed(2) + ' each' + (gkCouponShow() && gkLineEarns(it) ? ' <span class="cart-coupon">' + gkCouponWord() + '</span>' : '')) +
                 '</div>' +
                 '<div class="cart-item-quantity" style="margin-top:4px">' +
                     '<button class="quantity-btn" onclick="updQty(' + i + ',' + (it.quantity-1) + ')">-</button>' +
@@ -8485,6 +8497,9 @@ function sendToTelegram(order, callback) {
     var _gkPointsRules = { rate: 0.1, tiers: GK_DEFAULT_TIERS, start: '' };
     try { _gkPointsQrOn = localStorage.getItem('goatPointsQrOn') !== '0'; } catch (e) {}
     try { var _pr = JSON.parse(localStorage.getItem('goatPointsRules') || 'null'); if (_pr && _pr.tiers) _gkPointsRules = _pr; } catch (e) {}
+    // TEST: while it is on, only this phone number has coupons (orders are marked couponTest and never count when LIVE)
+    function gkIsTestPhone(ph) { var t = _gkPointsRules && _gkPointsRules.test; return !!(t && t.on && gkPhoneKey(ph) && gkPhoneKey(ph) === gkPhoneKey(t.phone)); }
+    function gkPtsOnFor(ph) { return _gkPointsQrOn || gkIsTestPhone(ph); }
     // phone → one key for every format (+855 93…, 093…, 93 …)
     function gkPhoneKey(ph) {
         var d = String(ph || '').replace(/\D/g, '');
@@ -8492,14 +8507,52 @@ function sendToTelegram(order, callback) {
         if (d && d.charAt(0) !== '0') d = '0' + d;
         return d.length >= 8 ? d : '';
     }
+    // ── Which items give coupons: full price only. Discounted or promotion items, and delivery, give none. ──
+    function gkLineEarns(it) {
+        if (!it) return false;
+        if (it.coupon != null) return !!it.coupon; // decided when the order was confirmed
+        if ((Number(it.discountAmt) || 0) > 0 || it.discountType === 'promo') return false;
+        var p = typeof findProductForOrderItem === 'function' ? findProductForOrderItem(it) : null; // sold under the normal price (live price, promo added by hand)
+        return !(p && Number(it.price) < Number(p.price) - 0.001);
+    }
+    function gkOrderCoupons(o, rate) {
+        var full = (o.cart || []).reduce(function (a, it) { return a + (gkLineEarns(it) ? (Number(it.price) || 0) * (Number(it.quantity) || 0) : 0); }, 0);
+        return Math.max(0, Math.floor((full - (Number(o.voucherDiscount) || 0)) * rate + 1e-9));
+    }
+    // ── Coupon sign (same spot as the discount sign). Everybody sees it when LIVE; during TEST only the master account. ──
+    var _gkCouponPub = null; // customers: { live, startDay } from the server
+    try { _gkCouponPub = JSON.parse(localStorage.getItem('goatCouponPub') || 'null'); } catch (e) {}
+    function gkCouponShow() {
+        var today = gkTodayPP();
+        if (isStaffUser()) { var r = _gkPointsRules || {}; return (_gkPointsQrOn && !!r.start && r.start <= today) || (!!r.test && isMasterUser()); }
+        var c = _gkCouponPub; return !!(c && c.on && c.startDay && c.startDay <= today);
+    }
+    function gkCouponWord() { return '🎟 ' + (STATE.language === 'kh' ? 'គូប៉ុង' : 'COUPON'); }
+    var _gkCouponShown = null;
+    function gkCouponRefresh() { // redraw only when the sign appears or disappears
+        var now = gkCouponShow(); if (now === _gkCouponShown) return;
+        _gkCouponShown = now; try { renderProducts(); renderCart(); } catch (e) {}
+    }
+    async function gkCouponPubLoad() {
+        if (isStaffUser()) return gkCouponRefresh();
+        try {
+            var d = await (await fetch(GK_LOYALTY_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'status' }) })).json();
+            if (d && d.ok) { _gkCouponPub = { on: !!d.on, startDay: d.startDay || '' }; localStorage.setItem('goatCouponPub', JSON.stringify(_gkCouponPub)); }
+        } catch (e) {}
+        gkCouponRefresh();
+    }
+    setTimeout(gkCouponPubLoad, 3500);
+    setInterval(function () { try { gkCouponRefresh(); } catch (e) {} }, 60000); // midnight of the start day
     // Added to every confirmed order: phoneKey + points earned (only while points are ON)
     function gkLoyaltyFields(o) {
         try {
-            if (!_gkPointsQrOn || !o) return {};
+            if (!o || !gkPtsOnFor(o.customerPhone)) return {};
             var key = gkPhoneKey(o.customerPhone);
             if (!key) return {};
-            var pts = Math.floor((Number(o.total) || 0) * (Number(_gkPointsRules.rate) || 0));
-            return { phoneKey: key, points: Math.max(0, pts) };
+            var lf = { phoneKey: key, points: gkOrderCoupons(o, Number(_gkPointsRules.rate) || 0),
+                cart: (o.cart || []).map(function (it) { return Object.assign({}, it, { coupon: gkLineEarns(it) }); }) }; // keep which items earned
+            if (gkIsTestPhone(key)) lf.couponTest = true;
+            return lf;
         } catch (e) { return {}; }
     }
     setTimeout(function(){ try { getPointsQrEnabled(); } catch (e) {} }, 4000); // refresh rules after Firebase starts
@@ -8508,8 +8561,9 @@ function sendToTelegram(order, callback) {
     var GK_LOYALTY_API = 'https://asia-southeast2-goat-kids-store.cloudfunctions.net/loyaltyApi';
     function gkVoucherAmt(afterDisc, phone) {
         var v = STATE.loyaltyVoucher;
-        if (!v || !_gkPointsQrOn) return 0;
+        if (!v) return 0;
         var ph = phone != null ? phone : ((document.getElementById('customerPhone') || {}).value || '');
+        if (!gkPtsOnFor(ph)) return 0;
         if (gkPhoneKey(ph) !== v.phoneKey) return 0;
         return Math.max(0, Math.min(Number(v.value) || 0, Number(afterDisc) || 0));
     }
@@ -8549,7 +8603,7 @@ function sendToTelegram(order, callback) {
         var phEl = document.getElementById('customerPhone');
         var key = gkPhoneKey(phEl ? phEl.value : '');
         if (STATE.loyaltyVoucher && STATE.loyaltyVoucher.phoneKey !== key) { STATE.loyaltyVoucher = null; try { recalcCartTotals(); } catch (e) {} }
-        if (!key || !STATE.isAdmin || !isStaffUser() || !_gkPointsQrOn || !auth || !auth.currentUser) { gkVoucherRender(null); return; }
+        if (!key || !STATE.isAdmin || !isStaffUser() || !gkPtsOnFor(key) || !auth || !auth.currentUser) { gkVoucherRender(null); return; }
         var seq = ++_gkVoucherSeq;
         try {
             var tok = await auth.currentUser.getIdToken();
@@ -8568,18 +8622,33 @@ function sendToTelegram(order, callback) {
         try {
             if (db) {
                 var snap = await db.collection('_admin_').doc('receiptSettings').get();
-                var sd = snap.exists ? snap.data() : {};
-                _gkPointsQrOn = sd.pointsQr !== false;
-                _gkPointsRules = {
-                    rate: isFinite(sd.pointsPerDollar) ? Number(sd.pointsPerDollar) : 0.1,
-                    tiers: gkCleanTiers(sd.tiers),
-                    start: /^\d{4}-\d{2}-\d{2}$/.test(sd.couponStart || '') ? sd.couponStart : ''
-                };
-                try { localStorage.setItem('goatPointsQrOn', _gkPointsQrOn ? '1' : '0'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
+                gkApplyPointsSettings(snap.exists ? snap.data() : {});
             }
         } catch (e) { console.warn('Points QR setting not read, using last known:', e && e.message); }
         return _gkPointsQrOn;
     }
+    function gkApplyPointsSettings(sd) {
+                _gkPointsQrOn = sd.pointsQr !== false;
+                _gkPointsRules = {
+                    rate: isFinite(sd.pointsPerDollar) ? Number(sd.pointsPerDollar) : 0.1,
+                    tiers: gkCleanTiers(sd.tiers),
+                    start: /^\d{4}-\d{2}-\d{2}$/.test(sd.couponStart || '') ? sd.couponStart : '',
+                    test: sd.couponTest && sd.couponTest.on ? { on: true, phone: String(sd.couponTest.phone || ''), since: Number(sd.couponTest.since) || 0, bonus: Number(sd.couponTest.bonus) || 0 } : null
+                };
+                _gkSavePointsLocal();
+                try { gkCouponRefresh(); } catch (e) {}
+    }
+    function _gkSavePointsLocal() { try { localStorage.setItem('goatPointsQrOn', _gkPointsQrOn ? '1' : '0'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {} }
+    // Staff devices follow the coupon settings by themselves (test on/off, start date, rate), no reload needed
+    var _gkPtsWatch = null;
+    function gkWatchPointsSettings() {
+        if (_gkPtsWatch || !db || !isStaffUser()) return;
+        try {
+            _gkPtsWatch = db.collection('_admin_').doc('receiptSettings').onSnapshot(function (sn) { gkApplyPointsSettings(sn.exists ? sn.data() : {}); try { _couponStartLabel(); } catch (e) {} },
+                function () { setTimeout(function () { _gkPtsWatch = null; }, 60000); });
+        } catch (e) { _gkPtsWatch = null; }
+    }
+    setInterval(gkWatchPointsSettings, 15000);
     function gkCleanTiers(t) {
         var a = Array.isArray(t) ? t.map(function (x) { return { coupons: Math.round(Number(x && x.coupons)), amount: Number(x && x.amount) }; })
             .filter(function (x) { return x.coupons >= 1 && x.amount > 0; }) : [];
@@ -8588,34 +8657,66 @@ function sendToTelegram(order, callback) {
     }
     // true when coupons have been started and this order is from the start day or later (so it really earns coupons)
     function gkCouponCounted(o) {
+        if (o && o.couponTest) return gkIsTestPhone(o.customerPhone); // a test order shows coupons only while TEST is on
         var st = _gkPointsRules && _gkPointsRules.start;
         if (!st) return false;
         return new Date(((o && o.timestamp) || Date.now()) + 7 * 3600e3).toISOString().slice(0, 10) >= st;
     }
     function gkTodayPP() { return new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10); } // today's date in Phnom Penh
     function _couponStartLabel() {
-        var el = document.getElementById('couponStartState'), b = document.getElementById('couponStartBtn');
-        var st = _gkPointsRules.start, today = gkTodayPP();
-        if (el) {
-            if (!st) { el.textContent = 'NOT STARTED — coupons are not counted yet'; el.style.color = 'var(--danger)'; }
-            else if (st > today) { el.textContent = 'Starts on ' + st; el.style.color = 'var(--warning,#b7791f)'; }
-            else { el.textContent = 'RUNNING since ' + st + ' (the whole start day counted)'; el.style.color = 'var(--success)'; }
-        }
-        if (b) b.style.display = st ? 'none' : '';
+        var g = function (id) { return document.getElementById(id); };
+        var el = g('couponStartState'); if (!el) return;
+        var st = _gkPointsRules.start, tst = _gkPointsRules.test, today = gkTodayPP(), running = !!st && st <= today;
+        el.textContent = running ? '🟢 LIVE since ' + st + ' (the whole start day counted)' : tst ? '🟡 TEST is on — only ' + tst.phone + ' has coupons' + (st ? '. LIVE starts on ' + st : '') : st ? '🟢 LIVE starts on ' + st + ' (not counting yet)' : '🔴 NOT STARTED — no customer has coupons yet';
+        el.style.color = running ? 'var(--success)' : tst || st ? '#b7791f' : 'var(--danger)';
+        g('couponTestBox').style.display = running ? 'none' : '';
+        g('couponLiveBox').style.display = running ? 'none' : '';
+        var ph = g('couponTestPhone'), dt = g('couponLiveDate');
+        ph.disabled = !!tst; if (tst) ph.value = tst.phone;
+        g('couponTestBtn').textContent = tst ? 'Stop TEST' : 'Turn on TEST';
+        g('couponTestMore').style.display = tst ? '' : 'none';
+        g('couponTestInfo').textContent = tst && tst.bonus ? tst.bonus + ' test coupons added' : '';
+        dt.min = today; if (st) dt.value = st; else if (!dt.value || dt.value < today) dt.value = new Date(Date.now() + 31 * 3600e3).toISOString().slice(0, 10); // tomorrow
+        g('couponStartBtn').textContent = st ? 'Change date' : 'Go LIVE';
+        g('couponCancelBtn').style.display = st && !running ? '' : 'none';
+    }
+    async function _couponSave(fields, apply, msg) {
+        if (!isMasterUser()) { showToast('Only the master account can change this', 'error'); return false; }
+        try {
+            await db.collection('_admin_').doc('receiptSettings').set(Object.assign({ updatedAt: Date.now() }, fields), { merge: true });
+            apply(); _gkSavePointsLocal(); _couponStartLabel(); try { gkCouponRefresh(); } catch (e) {} showToast(msg, 'success'); return true;
+        } catch (e) { showToast('Could not save: ' + (e && e.message), 'error'); return false; }
+    }
+    async function couponTestSet(on) {
+        if (!on) return _couponSave({ couponTest: { on: false, bonus: 0 } }, function () { _gkPointsRules.test = null; }, 'TEST is off');
+        if (_gkPointsRules.start && _gkPointsRules.start <= gkTodayPP()) { showToast('Coupons are already LIVE', 'error'); return; }
+        var key = gkPhoneKey((document.getElementById('couponTestPhone') || {}).value);
+        if (!key) { showToast('Type your phone number first', 'error'); return; }
+        var t = { on: true, phone: key, since: Date.now(), bonus: 0 }; // every new test starts at zero
+        return _couponSave({ couponTest: t }, function () { _gkPointsRules.test = t; }, 'TEST is on for ' + key);
+    }
+    async function couponTestBonus() {
+        var t = _gkPointsRules.test; if (!t) return;
+        var n = (Number(t.bonus) || 0) + 20;
+        return _couponSave({ couponTest: { bonus: n } }, function () { t.bonus = n; }, '+20 test coupons');
     }
     async function startCoupons() {
+        var st = _gkPointsRules.start, today = gkTodayPP(), d = (document.getElementById('couponLiveDate') || {}).value || '';
+        if (st && st <= today) { showToast('Coupons are already LIVE since ' + st, 'error'); return; }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < today) { showToast('Choose today or a later date', 'error'); return; }
         if (!isMasterUser()) { showToast('Only the master account can change this', 'error'); return; }
-        if (_gkPointsRules.start) { showToast('Coupons already started on ' + _gkPointsRules.start, 'error'); return; }
-        var today = gkTodayPP();
-        if (!confirm('Start coupons today (' + today + ')?\n\nAll sales from today count, including the ones already made today. Make sure the rules above are saved.')) return;
-        try {
-            await db.collection('_admin_').doc('receiptSettings').set({ couponStart: today, pointsQr: true, updatedAt: Date.now() }, { merge: true });
-            _gkPointsRules.start = today; _gkPointsQrOn = true;
-            try { localStorage.setItem('goatPointsQrOn', '1'); localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
-            var t = document.getElementById('pointsQrToggle'); if (t) t.checked = true;
-            _pointsQrLabel(true); _couponStartLabel();
-            showToast('Coupons started: ' + today, 'success');
-        } catch (e) { showToast('Could not start: ' + (e && e.message), 'error'); }
+        var r = _gkPointsRules;
+        if (!confirm('Start coupons for ALL customers on ' + d + '?\n\n' + (d === today ? '⚠️ That is TODAY: sales already made today will count, and it cannot be undone.\n\n' : 'Sales before that day do not count. You can still change the date before it starts.\n\n') +
+            'Rate: ' + r.rate + ' coupon per $1\nRewards: ' + r.tiers.map(function (t) { return t.coupons + ' = $' + t.amount; }).join(', ') + '\n\nTEST will be turned off and test coupons removed.')) return;
+        return _couponSave({ couponStart: d, pointsQr: true, couponTest: { on: false, bonus: 0 } }, function () {
+            _gkPointsRules.start = d; _gkPointsRules.test = null; _gkPointsQrOn = true;
+            var t = document.getElementById('pointsQrToggle'); if (t) t.checked = true; _pointsQrLabel(true);
+        }, d === today ? 'Coupons are LIVE' : 'Coupons start on ' + d);
+    }
+    async function cancelCouponStart() {
+        var st = _gkPointsRules.start; if (!st || st <= gkTodayPP()) return;
+        if (!confirm('Cancel the start on ' + st + '?')) return;
+        return _couponSave({ couponStart: '' }, function () { _gkPointsRules.start = ''; document.getElementById('couponLiveDate').value = ''; }, 'Start cancelled');
     }
     function _pointsQrLabel(on) {
         var el = document.getElementById('pointsQrState');
@@ -8645,7 +8746,7 @@ function sendToTelegram(order, callback) {
         var r = { pointsPerDollar: rate, tiers: tiers, voucherPoints: tiers[0].coupons, voucherValue: tiers[0].amount };
         try {
             await db.collection('_admin_').doc('receiptSettings').set(Object.assign({ updatedAt: Date.now() }, r), { merge: true });
-            _gkPointsRules = { rate: rate, tiers: tiers, start: _gkPointsRules.start || '' };
+            _gkPointsRules = { rate: rate, tiers: tiers, start: _gkPointsRules.start || '', test: _gkPointsRules.test || null };
             try { localStorage.setItem('goatPointsRules', JSON.stringify(_gkPointsRules)); } catch (e) {}
             showToast('Coupon rules saved', 'success');
         } catch (e) { showToast('Could not save: ' + (e && e.message), 'error'); }
@@ -8669,7 +8770,8 @@ function sendToTelegram(order, callback) {
     async function _gkReceiptTgQr(order) {
         try {
             if (!order || !order.customerPhone || !order.orderId || !db) return '';
-            if (!(await getPointsQrEnabled())) return '';
+            await getPointsQrEnabled();
+            if (!gkPtsOnFor(order.customerPhone)) return '';
             // only on the final receipt after payment — not on a bill printed while the order is still pending
             if (order.status !== 'confirmed' && order.status !== 'partial_refund') return '';
             var sid = order.storeId || STATE.storeId;
@@ -8707,7 +8809,7 @@ function sendToTelegram(order, callback) {
                 var itDisc = it.discountAmt || 0;
                 var itFinal = Math.max(0, itT - itDisc);
                 items += '<div style="margin:1mm 0">' +
-                    '<div class="inm">' + it.name + ' <span class="isz">(' + (it.size||'N/A') + ')</span></div>' +
+                    '<div class="inm">' + it.name + ' <span class="isz">(' + (it.size||'N/A') + ')</span>' + (order.points > 0 && it.coupon && gkCouponCounted(order) ? ' 🎟' : '') + '</div>' +
                     '<div class="ir"><span>' + it.quantity + ' x $' + it.price.toFixed(2) + '</span>';
                 if (itDisc > 0) {
                     items += '<span><s style="color:#aaa;font-size:8pt">$' + itT.toFixed(2) + '</s> <b style="color:#2f855a">$' + itFinal.toFixed(2) + '</b> <span style="font-size:7pt;background:#c6f6d5;color:#276749;border-radius:3px;padding:0 3px">-$' + itDisc.toFixed(2) + '</span></span>';
@@ -12189,7 +12291,7 @@ function sendToTelegram(order, callback) {
         // Coupons: a partial refund takes coupons away (they follow the new, smaller total). A full refund drops the whole sale's coupons on the server.
         if (order.phoneKey && order.points != null) {
             var _gkRr = Number(typeof _gkPointsRules !== 'undefined' && _gkPointsRules ? _gkPointsRules.rate : NaN);
-            if (isFinite(_gkRr)) order.points = Math.max(0, Math.floor((Number(order.total) || 0) * _gkRr));
+            if (isFinite(_gkRr)) order.points = gkOrderCoupons(order, _gkRr);
         }
         order.status = order.cart.length === 0 ? 'refunded' : 'partial_refund';
         order.refundedAt = new Date().toLocaleString();
