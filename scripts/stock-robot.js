@@ -187,8 +187,8 @@ async function aiSummary(results, fetchFn) {
 }
 
 // Drawer cash of 271 and PH. A problem here must never stop the stock report.
-async function cashCheck(db, now, fetchFn) {
-  try { return { parts: await require('./cash-robot.js').check(db, { now, fetch: fetchFn }) }; }
+async function cashCheck(db, now, fetchFn, day) {
+  try { return { parts: await require('./cash-robot.js').check(db, { now, day, fetch: fetchFn }) }; }
   catch (e) { const m = e.code === 'MODULE_NOT_FOUND' ? 'cash-robot.js is not in the scripts folder' : e.message; console.warn('Cash check skipped: ' + m); return { error: m }; }
 }
 
@@ -293,7 +293,10 @@ async function sendTelegram(parts, fetchFn) {
 
 async function run(db, opt) {
   opt = opt || {}; const fetchFn = opt.fetch || fetch, clock = opt.now || Date.now, wait = opt.wait == null ? 20000 : opt.wait;
-  const day = workDay(clock()), snaps = db.collection('stockRobot'), prev = {};
+  // The late backup timer of GitHub: until 10 a.m. it still means the evening before, and it stays quiet if that report was sent.
+  const day = opt.backup ? new Date(clock() - 3 * 36e5).toISOString().slice(0, 10) : workDay(clock());
+  const snaps = db.collection('stockRobot'), prev = {};
+  if (opt.backup && (await snaps.doc('sent_' + day).get()).exists) { console.log(`Report of ${day} was already sent. Nothing to do.`); return { skipped: true }; }
   for (const st of STORES) {
     // Last closing snapshot from an earlier day (running twice in one day still compares with yesterday)
     for (let i = 1; i <= 14 && !prev[st.id]; i++) {
@@ -319,7 +322,7 @@ async function run(db, opt) {
     if (!prev[st.id]) { firsts.push({ name: st.name, total }); return; }
     const r = compareStore(st, prev[st.id], cur[st.id], ev); r.prevNote = prev[st.id].note; results.push(r);
   });
-  const cash = await cashCheck(db, at, fetchFn);
+  const cash = await cashCheck(db, at, fetchFn, day);
   const blocks = buildReport(day, results, firsts, ev.waiting, await aiSummary(results, fetchFn), at, cash);
   if (!stable) blocks.push('⚠️ Stock was still changing during the check (sales going on), so a small difference may be normal.');
   const parts = pack(blocks), html = parts.join('\n\n');
@@ -331,6 +334,8 @@ async function run(db, opt) {
     await snaps.doc(st.id + '_' + gone).delete().catch(() => {});
   }
   await sendTelegram(parts, fetchFn);
+  await snaps.doc('sent_' + day).set({ date: day, at }).catch(() => {});
+  await snaps.doc('sent_' + new Date(Date.parse(day) - KEEP_DAYS * DAY).toISOString().slice(0, 10)).delete().catch(() => {});
   console.log(`Done: ${day}, ${results.reduce((a, r) => a + r.bad.length, 0)} mismatch(es), report sent.`);
   return { html, results };
 }
@@ -340,5 +345,5 @@ if (require.main === module) (async () => {
   if (!process.env.FIREBASE_SERVICE_ACCOUNT) throw new Error('FIREBASE_SERVICE_ACCOUNT secret is missing.');
   const admin = require('firebase-admin');
   admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
-  await run(admin.firestore(), { dry: DRY });
+  await run(admin.firestore(), { dry: DRY, backup: process.env.GITHUB_EVENT_NAME === 'schedule' });
 })().catch((e) => { console.error('FAILED: ' + (e.message || e)); process.exit(1); });

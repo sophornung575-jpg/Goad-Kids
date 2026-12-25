@@ -99,7 +99,7 @@ async function readCounts(fetchFn) {
 }
 
 async function check(db, opt) {
-  const now = opt.now || Date.now(), day = workDay(now), parts = [], counts = await readCounts(opt.fetch || fetch);
+  const now = opt.now || Date.now(), day = opt.day || workDay(now), parts = [], counts = await readCounts(opt.fetch || fetch);
   for (const st of STORES) {
     const base = db.collection('stores').doc(st.id), get = (d) => (counts[d] && counts[d][st.list] ? Object.assign({ date: d }, counts[d][st.list]) : null);
     const today = get(day); let prev = null;
